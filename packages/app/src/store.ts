@@ -125,6 +125,8 @@ const GROUP_ERRORS: Record<string, string> = {
   bad_invite: "That invite link is no longer valid. Ask for a new one.",
   last_admin: "A group needs another admin first.",
   forbidden: "Only the group's admins can do that.",
+  too_many_groups: "You've made as many groups as one account can.",
+  group_full: "That group is full.",
 };
 
 function storageGet(key: string): string | null {
@@ -741,6 +743,9 @@ const MAX_DELAY_MS = 30_000;
 /** Connections in a row that opened but closed within STABLE_MS before the client gives up (a server or client bug,
  *  not a bad network: a socket that can't open at all just backs off). The user can retry. */
 const MAX_SHORT = 5;
+/** Before `ready`, a socket that has gone this long without a message is given up (a server stuck mid-replay would
+ *  otherwise leave the client "syncing" for good). Reset by every message, so a long replay on a slow line is fine. */
+const READY_QUIET_MS = 20_000;
 
 /** Why a connection stopped trying by itself: it kept closing soon after opening, or the server says this client is
  *  too old (`outdated`: it should reload). */
@@ -775,6 +780,7 @@ function connectForever(
   let closed = false;
   let hiddenAt = document.hidden ? performance.now() : null;
   let pongTimer: number | undefined;
+  let quietTimer: number | undefined;
   /** The current socket's replay is done (messages other than hello may go). */
   let ready = false;
   const stall = (why: Stall) => {
@@ -791,16 +797,28 @@ function connectForever(
     ws = sock;
     ready = false;
     let openedAt: number | null = null;
+    /** Until `ready`, each message pushes back the moment this socket is given up (READY_QUIET_MS). */
+    const awaitReady = () => {
+      clearTimeout(quietTimer);
+      if (!ready) quietTimer = window.setTimeout(() => ws === sock && !ready && replace(), READY_QUIET_MS);
+    };
     sock.onopen = () => {
       if (closed || ws !== sock) return sock.close();
       openedAt = performance.now();
+      awaitReady();
       sync.connected((m) => sock.send(JSON.stringify(m)));
       onOpen(suspect);
       suspect = false;
     };
     sock.onmessage = (e) => {
       if (closed || ws !== sock) return;
-      const msg = JSON.parse(e.data as string) as ServerMsg;
+      let msg: ServerMsg;
+      try {
+        msg = JSON.parse(e.data as string) as ServerMsg;
+      } catch {
+        return sock.close(); // not ours to guess at: reconnect
+      }
+      if (!ready) awaitReady();
       if (msg.type === "pong") {
         clearTimeout(pongTimer);
         return onServer(msg);
@@ -816,6 +834,7 @@ function connectForever(
       if (!sync.receive(msg)) return sock.close();
       if (msg.type === "ready") {
         ready = true;
+        clearTimeout(quietTimer);
         onReady();
       }
     };
@@ -824,6 +843,7 @@ function connectForever(
       ws = null;
       ready = false;
       clearTimeout(pongTimer);
+      clearTimeout(quietTimer);
       if (closed) return;
       sync.disconnected();
       if (stalled) return;
@@ -845,6 +865,7 @@ function connectForever(
     ws = null;
     ready = false;
     clearTimeout(pongTimer);
+    clearTimeout(quietTimer);
     if (old) {
       old.close();
       sync.disconnected();
@@ -890,6 +911,7 @@ function connectForever(
     closed = true;
     clearTimeout(timer);
     clearTimeout(pongTimer);
+    clearTimeout(quietTimer);
     window.removeEventListener("online", online);
     document.removeEventListener("visibilitychange", onVisibility);
     ws?.close();

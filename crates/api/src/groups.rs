@@ -187,7 +187,8 @@ fn opt_text(v: &Value) -> Json {
 
 fn group_name(body: &Json) -> Option<String> {
     let name = body["name"].as_str()?.trim();
-    (!name.is_empty() && name.chars().count() <= 100).then(|| name.to_string())
+    let ok = !name.is_empty() && name.chars().count() <= 100 && !name.chars().any(char::is_control);
+    ok.then(|| name.to_string())
 }
 
 /// Serve one groups request for the session's `owner`. `path` is below `/api` (`/groups/...`, `/join`).

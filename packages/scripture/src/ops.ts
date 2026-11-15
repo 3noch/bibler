@@ -206,7 +206,8 @@ const trim = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "
 function checkName(name: string): string {
   const t = trim(name);
   // Count code points, like Rust's chars().count() (not UTF-16 units).
-  if (t.length === 0 || [...t].length > MAX_TAG_NAME) throw new OpError("bad_name");
+  // No control characters (Unicode Cc, like Rust's char::is_control).
+  if (t.length === 0 || [...t].length > MAX_TAG_NAME || /\p{Cc}/u.test(t)) throw new OpError("bad_name");
   return t;
 }
 

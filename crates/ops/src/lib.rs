@@ -314,7 +314,8 @@ fn live_tag(src: &dyn RowSource, id: &str) -> Result<TagRow, OpError> {
 
 fn check_name(name: &str) -> Result<String, OpError> {
     let name = name.trim();
-    if name.is_empty() || name.chars().count() > MAX_TAG_NAME {
+    // No control characters (Unicode Cc): a tab or NUL in a name only makes lists confusing.
+    if name.is_empty() || name.chars().count() > MAX_TAG_NAME || name.chars().any(char::is_control) {
         return Err(OpError::BadName);
     }
     Ok(name.to_string())

@@ -130,6 +130,12 @@ case("tag_create counts code points, not UTF-16 units (60 astral chars is fine)"
      [rc(None, tag("C", "\U0001D504" * 60, "#00ff00", c=1000))])
 case("tag_create trims Unicode White_Space like Rust (U+3000), not U+FEFF", create("C", "\u3000Gamma\u3000"),
      [rc(None, tag("C", "Gamma", "#00ff00", c=1000))])
+case("tag_create refuses a control character in the name (U+0000-001F, U+007F-009F)", create("C", "Ga\tmma"),
+     error="bad_name")
+case("tag_create refuses U+0085 (a C1 control) too", create("C", "Ga\u0085mma"), error="bad_name")
+case("tag_create trims a trailing newline (White_Space) before looking for controls", create("C", "Gamma\n"),
+     [rc(None, tag("C", "Gamma", "#00ff00", c=1000))])
+case("tag_update refuses a control character in the name", update("A", name="Al\u0000pha"), error="bad_name")
 case("tag_create with a bad color", create("C", "Gamma", color="red"), error="bad_color")
 case("tag_create reusing a deleted tag's id", create("X", "Gamma"), error="id_exists")
 case("tag_update renames and bumps updated_at", update("A", name="Alpha2"),
