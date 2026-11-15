@@ -112,6 +112,17 @@ async fn main() -> ExitCode {
     }
 }
 
+/// How long a connection may take to send a request's headers (a client that trickles them holds a connection).
+const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Bound how long a connection may idle before sending its headers (hyper's timeout needs a timer to fire).
+fn bounded<Acc>(
+    mut server: axum_server::Server<std::net::SocketAddr, Acc>,
+) -> axum_server::Server<std::net::SocketAddr, Acc> {
+    server.http_builder().http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(HEADER_TIMEOUT);
+    server
+}
+
 async fn run(args: Args) -> Result<(), String> {
     let app = router(&args.cfg)?;
     let handle = axum_server::Handle::new();
@@ -126,7 +137,11 @@ async fn run(args: Args) -> Result<(), String> {
     match args.tls {
         None => {
             tracing::info!("serving http://{} (no TLS)", args.addr);
-            axum_server::bind(args.addr).handle(handle).serve(app.into_make_service()).await.map_err(|e| e.to_string())
+            bounded(axum_server::bind(args.addr))
+                .handle(handle)
+                .serve(app.into_make_service())
+                .await
+                .map_err(|e| e.to_string())
         }
         Some((cert, key)) => {
             let _ = rustls::crypto::ring::default_provider().install_default();
@@ -137,13 +152,15 @@ async fn run(args: Args) -> Result<(), String> {
                 let h = handle.clone();
                 tokio::spawn(async move {
                     tracing::info!("redirecting http://{raddr} -> https");
-                    if let Err(e) = axum_server::bind(raddr).handle(h).serve(redirect.into_make_service()).await {
+                    if let Err(e) =
+                        bounded(axum_server::bind(raddr)).handle(h).serve(redirect.into_make_service()).await
+                    {
                         tracing::error!("http redirect listener: {e}");
                     }
                 });
             }
             tracing::info!("serving https://{}", args.addr);
-            axum_server::bind_rustls(args.addr, tls)
+            bounded(axum_server::bind_rustls(args.addr, tls))
                 .handle(handle)
                 .serve(app.into_make_service())
                 .await

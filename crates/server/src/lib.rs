@@ -18,7 +18,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
+use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
+
+/// The longest an API request may take (a body trickled in, or a stalled sign-in).
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -81,7 +85,9 @@ pub fn router(cfg: &Config) -> Result<Router, String> {
         .route("/auth/google", get(auth::google_start))
         .route("/auth/google/callback", get(auth::google_callback))
         .fallback(|| async { (StatusCode::NOT_FOUND, "no such API route") })
-        .with_state(state);
+        .with_state(state)
+        // A request (its body included) must be answered within this; a sync socket's upgrade answers at once.
+        .layer(TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, REQUEST_TIMEOUT));
 
     let text = Router::new()
         .fallback_service(ServeDir::new(&cfg.text_dir))

@@ -213,7 +213,7 @@ tag names). A strict policy is cheap here: everything is same-origin (`default-s
 
 **Done:** both servers send `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` and a CSP (`api::SECURITY_HEADERS`, `content_security_policy`; `_headers` for Cloudflare's assets). Browser-checked on both (wrangler dev): no violations, sync connects, the service worker installs.
 
-### - [~] S12 (Low) Self-hosted server behind a proxy, and missing timeouts
+### - [x] S12 (Low) Self-hosted server behind a proxy, and missing timeouts
 
 - `crates/server/src/main.rs:64`: cookies are `Secure` only with `--tls-cert`. Behind a TLS-terminating proxy they
   are not, and the OAuth callback is built with `http://` unless `--public-url` is set. Derive both from
@@ -224,7 +224,11 @@ tag names). A strict policy is cheap here: everything is same-origin (`default-s
   thread.
 - No per-request timeout on the HTTP listener (slow-request connections are free to hold).
 
-**Partly done:** `--public-url https://…` now makes cookies `Secure`; a socket must say hello within 15 s (checked: closed after 15 s); the server pings every 30 s and closes a socket silent for 90 s; the token exchange has a 15 s timeout. **Not done:** a per-request timeout on the HTTP listener.
+**Partly done:** `--public-url https://…` now makes cookies `Secure`; a socket must say hello within 15 s (checked: closed after 15 s); the server pings every 30 s and closes a socket silent for 90 s; the token exchange has a 15 s timeout. Then (2026-11-15): a connection must finish its request headers within 30 s (hyper's header-read timeout, which
+needs the timer `bounded` sets), and an API request, body included, gets `408` after 30 s (`TimeoutLayer`; a sync
+socket's upgrade answers at once, so sockets aren't affected). Checked on a throwaway server with a raw socket: both
+close at 30.0 s. A sign-in whose merge takes longer gets a 408 but the merge finishes (it's idempotent: signing in again
+completes).
 
 ### - [x] S13 (Low) Internal URLs built without encoding
 

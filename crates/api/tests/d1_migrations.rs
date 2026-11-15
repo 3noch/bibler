@@ -5,7 +5,8 @@
 use rusqlite::Connection;
 
 fn schema(db: &Connection) -> Vec<(String, String, String)> {
-    let mut s = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").unwrap();
+    let mut s =
+        db.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").unwrap();
     // Whitespace aside, the stored `CREATE` text is the statement as written.
     let squash = |sql: String| sql.split_whitespace().collect::<Vec<_>>().join(" ");
     s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, squash(r.get(2)?)))).unwrap().map(Result::unwrap).collect()
