@@ -361,13 +361,17 @@ Durable Object request. Index the taggings by id once; consider chunking the mer
 
 ## Code quality
 
-### - [ ] Q1 A failed `hello` on Cloudflare leaves the socket open and silent
+### - [x] Q1 A failed `hello` on Cloudflare leaves the socket open and silent
 
 `crates/cloudflare/src/object.rs:207-240`.
 
 Storage errors in the hello branch propagate with `?` out of `websocket_message`; the socket stays open, never gets
 `ready`, and the client shows "syncing" until the user leaves and returns (it only pings after 30 s hidden).
 Close the socket on error (as `op` does), and give the client a deadline for `ready` after which it reconnects.
+
+**Done:** the Durable Object closes the socket on any error handling a message (`Space::on_message`). The client
+replaces a socket that goes 20 s without a message before `ready` (`READY_QUIET_MS`; each message resets it, so a
+long replay is fine); browser-checked against a proxy whose socket never speaks: replaced at 20 s.
 
 ### - [ ] Q2 The two servers duplicate their flows
 
@@ -404,7 +408,7 @@ so refusing it would only stop non-browser clients.
 from an I/O error (e.g. two concurrent first sign-ins of one identity surface as "internal"). A small error enum in
 `space` would let the servers answer precisely.
 
-### - [ ] Q6 Small things
+### - [~] Q6 Small things
 
 - `crates/api/src/groups.rs:103` and `:281`: `role_of` and `membership` are the same query; `:202` treats an
   unparseable body as `null` (a malformed request then reports `bad_name` rather than 400).
@@ -418,6 +422,12 @@ from an I/O error (e.g. two concurrent first sign-ins of one identity surface as
   fine, but every member's scroll wakes every socket.
 - Tag and group names accept control and bidi characters (`check_name` only trims). Rendering is safe; lists can
   be made confusing. Reject `char::is_control`.
+
+**Partly done:** `role_of` reuses `membership`; an unparseable groups body is `400 bad_request`; `ServerMsg::json`
+`expect`s (documented as unreachable); the client closes the socket on a frame it can't parse; tag and group names
+refuse control characters (Unicode Cc) in both languages, with four new fixture cases. **Not done:** the schema
+version as an integer (works as is), history events waking every socket in a space, bidi characters (Cf, which also
+covers legitimate joiners in some scripts).
 
 ---
 
