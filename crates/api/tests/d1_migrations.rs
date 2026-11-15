@@ -21,7 +21,7 @@ fn the_d1_migrations_give_the_accounts_schema() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../cloudflare/migrations");
     let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
     files.sort();
-    assert!(!files.is_empty());
+    assert_ne!(files.len(), 0);
     let d1 = Connection::open_in_memory().unwrap();
     for f in files {
         d1.execute_batch(&std::fs::read_to_string(&f).unwrap()).unwrap_or_else(|e| panic!("{}: {e}", f.display()));

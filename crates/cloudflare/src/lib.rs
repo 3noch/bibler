@@ -91,7 +91,7 @@ fn forbidden() -> Result<Response> {
 // ---- accounts (D1) ----
 
 /// The accounts database. Its schema comes from D1 migrations (`migrations/`, applied before each deploy).
-async fn accounts(env: &Env) -> Result<D1Database> {
+fn accounts(env: &Env) -> Result<D1Database> {
     env.d1("ACCOUNTS")
 }
 
@@ -123,7 +123,7 @@ async fn session_route(req: &Request, env: &Env) -> Result<Response> {
     if !same_origin(req)? {
         return forbidden();
     }
-    let db = D1Accounts(accounts(env).await?);
+    let db = D1Accounts(accounts(env)?);
     let token = cookie(req, session::COOKIE);
     let s = sql::open_session(&db, token.as_deref(), now_ms()).await.map_err(object::rust)?;
     let mut res = Response::from_json(&session::session_json(&s.owner, s.account.as_ref(), providers(env)))?;
@@ -136,7 +136,7 @@ async fn logout(req: &Request, env: &Env) -> Result<Response> {
     if !same_origin(req)? {
         return forbidden();
     }
-    let db = D1Accounts(accounts(env).await?);
+    let db = D1Accounts(accounts(env)?);
     sql::logout(&db, cookie(req, session::COOKIE).as_deref()).await.map_err(object::rust)?;
     let mut res = Response::empty()?.with_status(204);
     res.headers_mut().append("Set-Cookie", &session::clear_session_cookie(secure(req)))?;
@@ -154,7 +154,7 @@ async fn sync(req: Request, env: &Env) -> Result<Response> {
     if !same_origin(&req)? {
         return forbidden();
     }
-    let db = D1Accounts(accounts(env).await?);
+    let db = D1Accounts(accounts(env)?);
     let Some(owner) = session_owner(&db, &req).await? else {
         return Response::error("no session", 401);
     };
@@ -230,7 +230,7 @@ async fn groups(mut req: Request, env: &Env) -> Result<Response> {
     if req.method() != Method::Get && !same_origin(&req)? {
         return forbidden();
     }
-    let db = D1Accounts(accounts(env).await?);
+    let db = D1Accounts(accounts(env)?);
     let Some(owner) = session_owner(&db, &req).await? else { return Response::error("no session", 401) };
     let body = req.text().await.unwrap_or_default();
     let (method, path) = (req.method().to_string(), req.path());
@@ -388,7 +388,7 @@ async fn exchange(token_url: &str, body: &str) -> Result<TokenResponse> {
 
 /// Sign in (`api::accounts::sign_in_with`); returns the new session's token.
 async fn sign_in(req: &Request, env: &Env, identity: &Identity) -> Result<String> {
-    let db = D1Accounts(accounts(env).await?);
+    let db = D1Accounts(accounts(env)?);
     let token = cookie(req, session::COOKIE);
     sql::sign_in_with(&db, &Spaces(env), token.as_deref(), identity, now_ms()).await.map_err(object::rust)
 }
