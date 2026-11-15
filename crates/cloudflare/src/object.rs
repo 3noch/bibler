@@ -23,7 +23,6 @@
 //! (its hello read), and an object that never stored anything costs nothing. Until then reads answer as an empty
 //! space.
 
-use api::check::Texts;
 use api::protocol::{ClientMsg, ServerMsg, MAX_FRAME, MAX_HELLO_PENDING, REPLAY_PAGE};
 use ops::Row;
 use serde::{Deserialize, Serialize};
@@ -46,7 +45,6 @@ pub struct Space {
     transaction_sync: js_sys::Function,
     /// The schema exists (something was written); see the module docs.
     created: Cell<bool>,
-    texts: Rc<RefCell<Texts>>,
     /// How long changes stay replayable: `space::RETENTION_MS`, or the `RETENTION_MS` var (tests).
     retention_ms: i64,
     /// Clients below this protocol version get `outdated`: `api::protocol::MIN_CLIENT_PROTOCOL`, or the
@@ -97,16 +95,6 @@ impl DurableObject for Space {
             worker::console_error!("space schema: {e}");
             false
         }));
-        // Events wait until the texts are loaded, so ops are checked (and applied) in arrival order.
-        let texts = Rc::new(RefCell::new(Texts::default()));
-        let (slot, assets) = (texts.clone(), env.clone());
-        drop(state.block_concurrency_while(async move {
-            match load_texts(&assets).await {
-                Ok(t) => *slot.borrow_mut() = t,
-                Err(e) => worker::console_error!("loading texts: {e}"),
-            }
-            Ok(())
-        }));
         // The runtime answers pings without waking the object; the answer is fixed per deploy (`client`).
         let pong = ServerMsg::Pong { client: client() }.json();
         match worker::WebSocketRequestResponsePair::new(api::protocol::PING, &pong) {
@@ -118,7 +106,7 @@ impl DurableObject for Space {
             .ok()
             .and_then(|v| v.to_string().parse().ok())
             .unwrap_or(api::protocol::MIN_CLIENT_PROTOCOL);
-        Space { state, env, db, storage, transaction_sync, created, texts, retention_ms, min_client_protocol }
+        Space { state, env, db, storage, transaction_sync, created, retention_ms, min_client_protocol }
     }
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
@@ -254,7 +242,23 @@ impl DurableObject for Space {
                 socket.history = history;
                 ws.serialize_attachment(socket)
             }
-            (true, Ok(ClientMsg::Op { op })) => self.op(&ws, &socket, &op),
+            (true, Ok(ClientMsg::Op { op })) => {
+                // A text is loaded the first time an op names it. No other event runs meanwhile, so ops are still
+                // checked and applied in the order they arrived.
+                if let ops::Intent::Paint { text_id, .. } | ops::Intent::Erase { text_id, .. } = &op.intent {
+                    if !crate::texts::loaded(text_id) {
+                        let (env, id) = (self.env.clone(), text_id.clone());
+                        let load =
+                            self.state.block_concurrency_while(async move { crate::texts::ensure(&env, &id).await });
+                        if let Err(e) = load.await {
+                            // Not the op's fault: closing (rather than rejecting) makes the client send it again.
+                            worker::console_error!("loading text {text_id}: {e}");
+                            return close(&ws, "texts unavailable; reconnect");
+                        }
+                    }
+                }
+                self.op(&ws, &socket, &op)
+            }
             (true, Ok(ClientMsg::History { entries })) => self.history(&socket, entries),
             // Normally the auto-response's (a ping spelled differently arrives here).
             (_, Ok(ClientMsg::Ping)) => ws.send_with_str(ServerMsg::Pong { client: client() }.json()),
@@ -347,7 +351,7 @@ impl Space {
         if !socket.write {
             return reject("read_only", "you can view this group but not change it".into());
         }
-        if let Err((code, message)) = api::check::check_op(&self.texts.borrow(), op) {
+        if let Err((code, message)) = crate::texts::with(|t| api::check::check_op(t, op)) {
             return reject(code, message);
         }
         self.create()?;
@@ -422,41 +426,6 @@ pub(crate) fn now_ms() -> i64 {
 /// The client deployed with this Worker (build.rs); none without assets.
 fn client() -> Option<&'static str> {
     Some(env!("CLIENT_VERSION")).filter(|v| !v.is_empty())
-}
-
-/// A static asset's bytes.
-pub(crate) async fn asset(env: &Env, path: &str) -> Result<Vec<u8>> {
-    let mut res = env.assets("ASSETS")?.fetch(format!("https://assets.local/{path}"), None).await?;
-    if res.status_code() != 200 {
-        return Err(worker::Error::RustError(format!("{path}: HTTP {}", res.status_code())));
-    }
-    res.bytes().await
-}
-
-/// One entry of `/text/texts.json` (text-build's list of texts; the client reads the rest).
-#[derive(serde::Deserialize)]
-struct TextEntry {
-    id: String,
-    /// Set for a text its license limits (`api::pages`).
-    #[serde(default)]
-    limits: Option<api::pages::Limits>,
-}
-
-/// The texts listed in `/text/texts.json` (written by text-build), read from the static assets.
-pub(crate) async fn load_texts(env: &Env) -> Result<Texts> {
-    let get = |path: String| async move { asset(env, &format!("text/{path}")).await };
-    let entries: Vec<TextEntry> = serde_json::from_slice(&get("texts.json".into()).await?)?;
-    let mut texts = Texts::default();
-    for (id, limits) in entries.iter().map(|e| (&e.id, e.limits)).filter(|(id, _)| api::check::valid_id(id)) {
-        let manifest: serde_json::Value = serde_json::from_slice(&get(format!("{id}/manifest.json")).await?)?;
-        let index = manifest["index"].as_str().unwrap_or_default();
-        let bytes = get(format!("{id}/{index}")).await?;
-        texts.add_index(id, &bytes).map_err(worker::Error::RustError)?;
-        if let Some(limits) = limits {
-            texts.set_limits(id, limits);
-        }
-    }
-    Ok(texts)
 }
 
 /// Whether this object's storage has the space schema (anything was ever written).

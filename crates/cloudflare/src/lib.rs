@@ -15,6 +15,7 @@
 //! ```
 
 mod object;
+mod texts;
 
 use ::space::Value;
 use api::accounts::{self as sql, Identity, SignIn};
@@ -450,20 +451,6 @@ async fn sign_in(req: &Request, env: &Env, identity: &Identity) -> Result<String
     create_session(&db, &owner, now).await
 }
 
-thread_local! {
-    /// The texts and their limits, loaded once per isolate (`object::load_texts`).
-    static TEXTS: std::cell::RefCell<Option<std::rc::Rc<api::check::Texts>>> = const { std::cell::RefCell::new(None) };
-}
-
-async fn texts(env: &Env) -> Result<std::rc::Rc<api::check::Texts>> {
-    if let Some(t) = TEXTS.with(|t| t.borrow().clone()) {
-        return Ok(t);
-    }
-    let t = std::rc::Rc::new(object::load_texts(env).await?);
-    TEXTS.with(|c| *c.borrow_mut() = Some(t.clone()));
-    Ok(t)
-}
-
 /// `GET /api/text/<id>/page?from=<slot>&to=<slot>`: slots `from..=to` of a limited text, as `{books: [book file
 /// parts]}`, if they fit its limits (`api::pages`); `no-store`, since a device may keep only what it shows.
 async fn page(req: &Request, env: &Env) -> Result<Response> {
@@ -472,20 +459,19 @@ async fn page(req: &Request, env: &Env) -> Result<Response> {
     let url = req.url()?;
     let arg = |k: &str| url.query_pairs().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<usize>().ok());
     let (Some(from), Some(to)) = (arg("from"), arg("to")) else { return Response::error("bad range", 400) };
-    let texts = texts(env).await?;
-    let parts = match texts.page(id, from, to) {
+    if !texts::ensure(env, id).await? {
+        return Response::error("no such limited text", 404);
+    }
+    let parts = match texts::with(|t| t.page(id, from, to)) {
         Ok(parts) => parts,
         Err(e) => {
             let (status, message) = e.status();
             return Response::error(message, status);
         }
     };
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&object::asset(env, &format!("text/{id}/manifest.json")).await?)?;
     let mut books = vec![];
     for p in &parts {
-        let file = manifest["books"][p.book]["file"].as_str().unwrap_or_default();
-        let book: serde_json::Value = serde_json::from_slice(&object::asset(env, &format!("text/{id}/{file}")).await?)?;
+        let book = texts::book(env, id, p.book).await?;
         books.push(api::pages::slice_book(&book, p));
     }
     let res = Response::from_json(&serde_json::json!({ "books": books }))?;

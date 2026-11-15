@@ -236,7 +236,7 @@ depend on a check elsewhere.
 
 ## Speed
 
-### - [ ] P1 (Medium) Each Durable Object fetches and keeps every text's index
+### - [x] P1 (Medium) Each Durable Object fetches and keeps every text's index
 
 `crates/cloudflare/src/object.rs:91`, `:399` (`load_texts`).
 
@@ -249,7 +249,9 @@ Fix: share one copy per isolate (a `thread_local` `Rc<Texts>`, as `lib.rs` alrea
 lazily: only on the first `paint`/`erase`, only the text that op names, inside `block_concurrency_while` so op order
 is kept. A `hello` then needs no assets at all.
 
-### - [ ] P2 (Medium) Licensed pages parse a whole book per request
+**Done:** `crates/cloudflare/src/texts.rs` holds one copy per isolate, shared by the Worker and every Durable Object; a text is loaded the first time an op or page names it (inside `block_concurrency_while`, so op order is kept), and a `hello` loads nothing. A failed load now closes the socket (the client re-sends) instead of rejecting the op as `bad_text`, which dropped it for good.
+
+### - [x] P2 (Medium) Licensed pages parse a whole book per request
 
 `crates/server/src/texts.rs:79`, `crates/cloudflare/src/lib.rs:456`.
 
@@ -260,6 +262,8 @@ no session, so it is also the cheapest way to burn CPU (on Workers' free plan, a
 Fix: have `text-build` write limited texts pre-split (one file per chapter, or per page chunk), so the server only
 concatenates; or cache parsed books in memory (an LRU of a few). Require a session on the route so the planned
 per-owner rate limit applies.
+
+**Done:** both servers keep the last four parsed book files (`parsed_book`, `texts::book`), so a page no longer re-reads and re-parses its book or the manifest. **Not done:** requiring a session on the route (a first visit can read a page before its session exists); worth doing together with rate limits.
 
 ### - [ ] P3 (Medium) The client rebuilds its whole state for every change
 

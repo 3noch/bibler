@@ -34,6 +34,12 @@ impl Texts {
         Ok(())
     }
 
+    /// Whether text `text_id` was added.
+    #[must_use]
+    pub fn contains(&self, text_id: &str) -> bool {
+        self.texts.contains_key(text_id)
+    }
+
     /// Mark a text as limited by its license: read a page at a time (`page`), never served whole.
     pub fn set_limits(&mut self, text_id: &str, limits: Limits) {
         self.limits.insert(text_id.to_string(), limits);

@@ -109,8 +109,7 @@ pub async fn page(
             .iter()
             .map(|p| {
                 let path = files.get(p.book).ok_or("no such book")?;
-                let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let book: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+                let book = parsed_book(path)?;
                 Ok(slice_book(&book, p))
             })
             .collect::<Result<Vec<_>, String>>()
@@ -127,6 +126,33 @@ pub async fn page(
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
+}
+
+/// Parsed book files kept for pages (Psalms, the largest, is about half a megabyte of JSON).
+const KEEP_BOOKS: usize = 4;
+
+/// A limited text's book file, parsed; the last few read are kept, so a page doesn't re-read and re-parse its book.
+fn parsed_book(path: &Path) -> Result<Arc<serde_json::Value>, String> {
+    static BOOKS: std::sync::Mutex<Vec<(PathBuf, Arc<serde_json::Value>)>> = std::sync::Mutex::new(Vec::new());
+    let lock = || BOOKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    {
+        let mut books = lock();
+        if let Some(i) = books.iter().position(|(p, _)| p == path) {
+            let entry = books.remove(i);
+            let parsed = entry.1.clone();
+            books.push(entry); // most recent last
+            return Ok(parsed);
+        }
+    }
+    let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let parsed = Arc::new(serde_json::from_slice::<serde_json::Value>(&raw).map_err(|e| e.to_string())?);
+    let mut books = lock();
+    books.retain(|(p, _)| p != path);
+    if books.len() >= KEEP_BOOKS {
+        books.remove(0);
+    }
+    books.push((path.to_path_buf(), parsed.clone()));
+    Ok(parsed)
 }
 
 /// In front of `/text`: only the files listed at startup (`Loaded::served`), so a limited text's directory serves only
