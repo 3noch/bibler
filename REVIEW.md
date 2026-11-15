@@ -236,13 +236,21 @@ depend on a check elsewhere.
 
 **Done:** the kick, export and reassign URLs encode their values.
 
-### - [ ] S14 (Low) Build pipeline pins
+### - [~] S14 (Low) Build pipeline pins
 
 - `crates/cloudflare/ci.sh:21` pipes `sh.rustup.rs` into a shell on every deploy build.
 - `.github/workflows/pages.yml:23-45` pins actions by tag, not commit SHA; the job has `pages: write` and
   `id-token: write`.
 - `packages/app/vite.config.ts:77` ships source maps to production (fine if the repo is public; a choice otherwise).
 - Add `cargo audit` (or `cargo deny`) and `npm audit` to `make check`; neither has been run.
+
+**Partly done:** the Pages workflow's actions are pinned to commit SHAs (tag noted beside each). `make audit` runs
+`cargo audit` (installed into `build/tools`) and `npm audit`; their first run found 8 Rust advisories (libsqlite3-sys
+via SQLite CVE-2026-119375, four in rustls, rustls-webpki, webpki-roots, tokio) and one npm (seroval, via Solid), all
+fixed by updates: rusqlite 0.40 -> 0.42 (the only breaking bump; no code changes needed), the rest in-range, plus
+`npm audit fix` (default.nix `npmDepsHash` updated; `nix-build -A client` checked). Both audits now report nothing.
+Not added to `make check`, which shouldn't fail on a new advisory unrelated to the change being checked.
+**Not done:** `ci.sh` still pipes rustup's installer into a shell; source maps still ship (your call).
 
 ---
 

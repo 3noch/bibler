@@ -5,6 +5,7 @@
 #                WebSocket, and /text). Open http://localhost:5173
 #   make serve   production-like: release server serving the built client + text on http://localhost:8080
 #   make test    all tests (Rust + TS)        make check   fmt, clippy, typecheck
+#   make audit   known vulnerabilities in Rust and npm dependencies (cargo-audit is installed into build/tools)
 #   make nix     nix-build default.nix        make clean   remove build outputs
 #   make pages   offline-only static site (no server; data stays in the browser) in build/pages/, as deployed to
 #                GitHub Pages by .github/workflows/pages.yml;   make pages-serve  previews it on :8000
@@ -23,7 +24,7 @@ NPM := npm
 DEV_DATA := --data build/dev-data $(if $(wildcard build/dev.db),--migrate-from build/dev.db)
 SERVE_DATA := --data build/serve-data $(if $(wildcard build/serve.db),--migrate-from build/serve.db)
 
-.PHONY: dev dev-server dev-client serve build client server text test test-rust test-ts check fmt nix clean node-check pages pages-serve \
+.PHONY: audit dev dev-server dev-client serve build client server text test test-rust test-ts check fmt nix clean node-check pages pages-serve \
   cloudflare-assets cloudflare-dev cloudflare-deploy cloudflare-qa cloudflare-test
 
 # Ctrl-C (or either process ending) stops both. The trap clears itself first: `kill 0` signals this shell too, and a
@@ -80,6 +81,15 @@ check: node_modules/.installed
 	cargo clippy -p cloudflare --target wasm32-unknown-unknown -- -D warnings
 	npx tsc -p packages/scripture/tsconfig.json
 	npx tsc -p packages/app/tsconfig.json
+
+CARGO_AUDIT := build/tools/bin/cargo-audit
+
+$(CARGO_AUDIT):
+	cargo install --locked cargo-audit --root build/tools
+
+audit: $(CARGO_AUDIT) node_modules/.installed
+	$(CARGO_AUDIT) audit
+	$(NPM) audit
 
 fmt:
 	cargo fmt

@@ -16,7 +16,7 @@ sha2 = "0.10"
 space = { path = "../space" }
 
 [dev-dependencies]
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.42.0", features = ["bundled"] }
 space = { path = "../space", features = ["rusqlite"] }
 
 [lints]

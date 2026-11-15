@@ -93,7 +93,7 @@ let
         ./packages/app/public
       ];
     };
-    npmDepsHash = "sha256-Vcqq0oBzOX0MuWMRwquVGkYeUBoB9wrjZNnwteTqhe0=";
+    npmDepsHash = "sha256-0atXF0JOroeb9LKgha3NXqCdgbzOyqw1EuR1hKe/rF0=";
     npmWorkspace = "packages/app";
     env = {
       BUILD_COMMIT = commit;
