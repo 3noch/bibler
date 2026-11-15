@@ -260,7 +260,11 @@ async fn revert_round_trips_through_the_server() {
         }
     }
     assert_eq!(changes[2]["kind"], "revert");
-    assert_eq!(changes[2]["rows"][0]["after"]["deleted_at"], 9);
+    // Its `now` (9, decades ago) is moved up to the earliest time the server accepts: a year before its own.
+    let deleted_at = changes[2]["rows"][0]["after"]["deleted_at"].as_i64().unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let year_ago = i64::try_from(now).unwrap() - api::check::MAX_OP_AGE_MS;
+    assert!((year_ago - 60_000..=year_ago + 60_000).contains(&deleted_at), "{deleted_at}");
 }
 
 #[tokio::test]
@@ -272,10 +276,10 @@ async fn sync_requires_a_session_and_same_origin() {
     assert_eq!(connect(&srv, Some(&cookie), Some("https://evil.example")).await.err(), Some(StatusCode::FORBIDDEN));
     let same = format!("http://{}", srv.addr);
     assert!(connect(&srv, Some(&cookie), Some(&same)).await.is_ok());
-    // An existing session is reused, not replaced.
+    // An existing session is reused, not replaced (its cookie is sent again, to keep it from expiring).
     let req = Request::post("/api/session").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     let res = srv.app.clone().oneshot(req).await.unwrap();
-    assert!(res.headers().get(header::SET_COOKIE).is_none());
+    assert!(res.headers()[header::SET_COOKIE].to_str().unwrap().starts_with(&format!("{cookie};")));
 }
 
 #[tokio::test]
@@ -713,4 +717,34 @@ async fn a_member_who_leaves_a_group_leaves_no_history_there() {
     let mut b = connect_to(&srv, Some(&bob), None, &q).await.unwrap();
     assert_eq!(b.hello(0).await.len(), 0);
     assert_eq!(b.recv().await, json!({"type": "history", "entries": []}), "removed with the membership");
+}
+
+#[tokio::test]
+async fn sessions_expire_unless_used_and_use_renews_them() {
+    let cfg = config("expiry");
+    let srv = start(&cfg).await;
+    let cookie = session(&srv).await;
+    let accounts = rusqlite::Connection::open(cfg.data.join("accounts.sqlite")).unwrap();
+    let day = 24 * 60 * 60 * 1000;
+    let now =
+        i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap();
+    let age =
+        |c: &rusqlite::Connection| -> i64 { c.query_row("SELECT created_at FROM sessions", [], |r| r.get(0)).unwrap() };
+    let post = |cookie: &str| {
+        let req = Request::post("/api/session").header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        srv.app.clone().oneshot(req)
+    };
+    // In use and over a month old: renewed (and its cookie sent again).
+    accounts.execute("UPDATE sessions SET created_at = ?1", [now - 31 * day]).unwrap();
+    let res = post(&cookie).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()[header::SET_COOKIE].to_str().unwrap().starts_with(&cookie));
+    assert!(age(&accounts) > now - day, "renewed");
+    // Unused for longer than SESSION_MAX_AGE_MS: gone.
+    accounts.execute("UPDATE sessions SET created_at = ?1", [now - api::accounts::SESSION_MAX_AGE_MS - day]).unwrap();
+    assert_eq!(connect(&srv, Some(&cookie), None).await.err(), Some(StatusCode::UNAUTHORIZED));
+    // A new session deletes the expired one.
+    session(&srv).await;
+    let n: i64 = accounts.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1);
 }

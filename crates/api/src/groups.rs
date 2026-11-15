@@ -11,7 +11,8 @@
 //! GET    /api/groups                         -> {groups: [{id, name, role}]}
 //! POST   /api/groups {name}                  -> group          (you are its admin)
 //! GET    /api/groups/:id                     -> group          {id, name, role, members: [{owner, role, name,
-//!                                                               email}], invites: {edit, read} (admins only)}
+//!                                                               email (admins only)}], invites: {edit, read}
+//!                                                               (admins only)}
 //! PATCH  /api/groups/:id {name}              -> group          (admin)
 //! POST   /api/groups/:id/invites {role}      -> group          (admin; a new link for that role)
 //! PUT    /api/groups/:id/members/:owner {role} -> group        (admin)
@@ -256,14 +257,18 @@ pub async fn handle(
                         return Ok(err(400, "bad_role"));
                     };
                     let Some(was) = membership(db, id, who).await? else { return Ok(err(404, "not_found")) };
-                    if was == Role::Admin && role != Role::Admin && admins(db, id).await? <= 1 {
-                        return Ok(err(400, "last_admin"));
-                    }
+                    // One statement, so two admins demoting each other at once can't leave the group with none.
                     db.exec(
-                        "UPDATE memberships SET role = ? WHERE space_id = ? AND owner_id = ?",
+                        "UPDATE memberships SET role = ?1 WHERE space_id = ?2 AND owner_id = ?3
+                           AND (?1 = 'admin' OR role <> 'admin'
+                                OR (SELECT COUNT(*) FROM memberships WHERE space_id = ?2 AND role = 'admin') > 1)",
                         vec![role.as_str().into(), (*id).into(), (*who).into()],
                     )
                     .await?;
+                    if was == Role::Admin && role != Role::Admin && membership(db, id, who).await? == Some(Role::Admin)
+                    {
+                        return Ok(err(400, "last_admin"));
+                    }
                     let mut reply = detail(db, id, owner).await?;
                     if was != role {
                         reply.kicks.push(((*id).to_string(), (*who).to_string()));
@@ -293,21 +298,25 @@ async fn add_member(db: &impl AccountsDb, space: &str, owner: &str, role: Role, 
     .await
 }
 
-async fn admins(db: &impl AccountsDb, space: &str) -> Result<usize, String> {
-    let rows =
-        db.query("SELECT owner_id FROM memberships WHERE space_id = ? AND role = 'admin'", vec![space.into()]).await?;
-    Ok(rows.len())
-}
-
-/// Remove `who` (the last admin can only leave a group nobody else is in).
+/// Remove `who` (the last admin can only leave a group nobody else is in). One statement, so a removal racing
+/// another can't leave members without an admin.
 async fn remove(db: &impl AccountsDb, space: &str, who: &str) -> Result<Reply, String> {
-    let Some(role) = membership(db, space, who).await? else { return Ok(err(404, "not_found")) };
-    let members = db.query("SELECT owner_id FROM memberships WHERE space_id = ?", vec![space.into()]).await?;
-    if role == Role::Admin && admins(db, space).await? <= 1 && members.len() > 1 {
+    if membership(db, space, who).await?.is_none() {
+        return Ok(err(404, "not_found"));
+    }
+    db.exec(
+        "DELETE FROM memberships WHERE space_id = ?1 AND owner_id = ?2
+           AND (role <> 'admin'
+                OR (SELECT COUNT(*) FROM memberships WHERE space_id = ?1 AND role = 'admin') > 1
+                OR (SELECT COUNT(*) FROM memberships WHERE space_id = ?1) = 1)",
+        vec![space.into(), who.into()],
+    )
+    .await?;
+    if membership(db, space, who).await?.is_some() {
         return Ok(err(400, "last_admin"));
     }
-    db.exec("DELETE FROM memberships WHERE space_id = ? AND owner_id = ?", vec![space.into(), who.into()]).await?;
-    if members.len() <= 1 {
+    let left = db.query("SELECT 1 FROM memberships WHERE space_id = ? LIMIT 1", vec![space.into()]).await?;
+    if left.is_empty() {
         db.exec("DELETE FROM invites WHERE space_id = ?", vec![space.into()]).await?;
     }
     Ok(Reply { status: 200, body: json!({}), kicks: vec![(space.to_string(), who.to_string())] })
@@ -340,11 +349,11 @@ async fn detail(db: &impl AccountsDb, space: &str, owner: &str) -> Result<Reply,
             vec![space.into()],
         )
         .await?;
+    // Emails only for admins: anyone with a view-only link can join, so a link must not be a way to collect them.
+    let email = |v: &Value| if role == Role::Admin { opt_text(v) } else { Json::Null };
     let members: Vec<Json> = members
         .iter()
-        .map(
-            |r| json!({ "owner": text(&r[0]), "role": text(&r[1]), "name": opt_text(&r[2]), "email": opt_text(&r[3]) }),
-        )
+        .map(|r| json!({ "owner": text(&r[0]), "role": text(&r[1]), "name": opt_text(&r[2]), "email": email(&r[3]) }))
         .collect();
     let mut body = json!({ "id": space, "name": text(&g[0]), "role": role.as_str(), "members": members });
     if role == Role::Admin {

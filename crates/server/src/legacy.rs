@@ -125,6 +125,9 @@ pub fn migrate(old: &Path, store: &SqliteStore) -> R<usize> {
         }
     }
     let n = owners.len();
+    // Imported sessions count as renewed now (`api::accounts::SESSION_MAX_AGE_MS`): migrating logs nobody out.
+    let now = crate::sync::now_ms();
+    let sessions = sessions.into_iter().map(|(h, o, _)| (h, o, now)).collect();
     store.import_accounts(owners, sessions)?;
     Ok(n)
 }

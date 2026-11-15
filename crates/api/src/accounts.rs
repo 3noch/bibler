@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_by_owner ON sessions (owner_id);
+CREATE INDEX IF NOT EXISTS sessions_by_time ON sessions (created_at);
 CREATE TABLE IF NOT EXISTS identities (
   provider TEXT NOT NULL,
   subject TEXT NOT NULL,
@@ -49,8 +50,21 @@ pub fn schema_statements() -> Vec<&'static str> {
 pub const CREATE_OWNER: &str = "INSERT INTO owners (id, created_at) VALUES (?, ?)";
 /// `(token_hash, owner_id, created_at)`
 pub const CREATE_SESSION: &str = "INSERT INTO sessions (token_hash, owner_id, created_at) VALUES (?, ?, ?)";
-/// `(token_hash)` -> `owner_id`
-pub const SESSION_OWNER: &str = "SELECT owner_id FROM sessions WHERE token_hash = ?";
+/// A session ends this long after it was last renewed (a session's `created_at` is when it was created or last
+/// renewed). Browsers keep a cookie at most 400 days anyway.
+pub const SESSION_MAX_AGE_MS: i64 = 400 * 24 * 60 * 60 * 1000;
+/// A session in use is renewed (by `POST /api/session`, which every app start sends) once it is this old.
+pub const SESSION_RENEW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// Expired sessions deleted at most per new session (a little each time, never a long job).
+pub const SESSION_PRUNE_BATCH: u32 = 100;
+
+/// `(token_hash, now - SESSION_MAX_AGE_MS)` -> `owner_id`: a session that hasn't expired.
+pub const SESSION_OWNER: &str = "SELECT owner_id FROM sessions WHERE token_hash = ? AND created_at > ?";
+/// `(now, token_hash, now - SESSION_RENEW_MS)`: renew a session in use (a write only once a month per session).
+pub const RENEW_SESSION: &str = "UPDATE sessions SET created_at = ? WHERE token_hash = ? AND created_at < ?";
+/// `(now - SESSION_MAX_AGE_MS, SESSION_PRUNE_BATCH)`: delete some expired sessions.
+pub const PRUNE_SESSIONS: &str =
+    "DELETE FROM sessions WHERE token_hash IN (SELECT token_hash FROM sessions WHERE created_at <= ? LIMIT ?)";
 /// `(token_hash)`
 pub const DELETE_SESSION: &str = "DELETE FROM sessions WHERE token_hash = ?";
 /// `(provider, subject)` -> `owner_id`

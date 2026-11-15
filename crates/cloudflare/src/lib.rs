@@ -108,7 +108,8 @@ async fn one_string(db: &D1Database, query: &str, params: &[JsValue]) -> Result<
 
 async fn session_owner(db: &D1Database, req: &Request) -> Result<Option<String>> {
     let Some(token) = cookie(req, session::COOKIE) else { return Ok(None) };
-    one_string(db, sql::SESSION_OWNER, &[js(&token_hash(&token))]).await
+    let expired = now_ms().saturating_sub(sql::SESSION_MAX_AGE_MS);
+    one_string(db, sql::SESSION_OWNER, &[js(&token_hash(&token)), js_int(expired)]).await
 }
 
 async fn owner_identity(db: &D1Database, owner: &str) -> Result<Option<Identity>> {
@@ -128,7 +129,12 @@ async fn add_identity(db: &D1Database, id: &Identity, owner: &str, now: i64) -> 
 /// A new session for `owner`; returns its token.
 async fn create_session(db: &D1Database, owner: &str, now: i64) -> Result<String> {
     let token = random_hex(32).map_err(worker::Error::RustError)?;
-    db.prepare(sql::CREATE_SESSION).bind(&[js(&token_hash(&token)), js(owner), js_int(now)])?.run().await?;
+    let expired = js_int(now.saturating_sub(sql::SESSION_MAX_AGE_MS));
+    db.batch(vec![
+        db.prepare(sql::PRUNE_SESSIONS).bind(&[expired, JsValue::from(sql::SESSION_PRUNE_BATCH)])?,
+        db.prepare(sql::CREATE_SESSION).bind(&[js(&token_hash(&token)), js(owner), js_int(now)])?,
+    ])
+    .await?;
     Ok(token)
 }
 
@@ -147,8 +153,15 @@ async fn session_route(req: &Request, env: &Env) -> Result<Response> {
     }
     let db = accounts(env).await?;
     if let Some(owner) = session_owner(&db, req).await? {
+        // In use: renew it (server side, and the cookie), so only sessions nobody uses expire.
+        let token = cookie(req, session::COOKIE).unwrap_or_default();
+        let now = now_ms();
+        let params = [js_int(now), js(&token_hash(&token)), js_int(now.saturating_sub(sql::SESSION_RENEW_MS))];
+        db.prepare(sql::RENEW_SESSION).bind(&params)?.run().await?;
         let account = owner_identity(&db, &owner).await?;
-        return Response::from_json(&session::session_json(&owner, account.as_ref(), providers(env)));
+        let mut res = Response::from_json(&session::session_json(&owner, account.as_ref(), providers(env)))?;
+        res.headers_mut().append("Set-Cookie", &session::session_cookie(&token, secure(req)))?;
+        return Ok(res);
     }
     let owner = random_hex(16).map_err(worker::Error::RustError)?;
     let now = now_ms();

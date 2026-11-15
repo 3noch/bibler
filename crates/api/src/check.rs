@@ -151,6 +151,20 @@ pub fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// How far back a client's op time may be (older ones are moved up to this): edits made offline arrive late, but not
+/// this late.
+pub const MAX_OP_AGE_MS: i64 = 365 * 24 * 60 * 60 * 1000;
+
+/// Keep the client's `now` within `[server_now - MAX_OP_AGE_MS, server_now]`. It becomes the rows' timestamps and
+/// decides which tagging survives a merge (the oldest), so a client must not pick it freely: one far in the past would
+/// always win merges in a group, and one past 2^53 would read differently in other members' browsers. Moved rather
+/// than refused, so a device whose clock is off keeps its edits; its optimistic copy is corrected by the change it
+/// gets back, like any rebase.
+pub fn clamp_time(op: &mut Op, server_now: i64) {
+    let now = op.intent.now_mut();
+    *now = (*now).clamp(server_now.saturating_sub(MAX_OP_AGE_MS), server_now);
+}
+
 /// Check an op's ids and ordinals. Returns `(code, message)` for a `reject`.
 ///
 /// # Errors
@@ -182,6 +196,28 @@ pub fn check_op(texts: &Texts, op: &Op) -> Result<(), (&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::Texts;
+
+    #[test]
+    fn op_times_are_clamped_to_the_year_before_the_server_time() {
+        let at = |now: i64| -> ops::Op {
+            serde_json::from_value(serde_json::json!({"op_id": "o", "kind": "tag_delete", "id": "t", "now": now}))
+                .unwrap()
+        };
+        let (y, server) = (super::MAX_OP_AGE_MS, 6 * super::MAX_OP_AGE_MS);
+        let cases = [
+            (5 * y + y / 2, 5 * y + y / 2),
+            (server, server),
+            (9 * y, server),
+            (i64::MAX, server),
+            (0, 5 * y),
+            (i64::MIN, 5 * y),
+        ];
+        for (sent, kept) in cases {
+            let mut op = at(sent);
+            super::clamp_time(&mut op, server);
+            assert_eq!(*op.intent.now_mut(), kept, "sent {sent}");
+        }
+    }
 
     /// Book 2, chapter 1: an empty title slot, 1:1 with 3 words, 1:2 with 2 words. Book 3, chapter 1: an empty
     /// title slot, 1:1 with 2 words.

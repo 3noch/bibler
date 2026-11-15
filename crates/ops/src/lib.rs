@@ -143,6 +143,22 @@ pub enum Intent {
 }
 
 impl Intent {
+    /// The client's time for this op (every intent has one).
+    pub fn now_mut(&mut self) -> &mut i64 {
+        match self {
+            Intent::Paint { now, .. }
+            | Intent::Erase { now, .. }
+            | Intent::TagCreate { now, .. }
+            | Intent::TagUpdate { now, .. }
+            | Intent::TagDelete { now, .. }
+            | Intent::PaletteSet { now, .. }
+            | Intent::Revert { now, .. }
+            | Intent::CommentCreate { now, .. }
+            | Intent::CommentUpdate { now, .. }
+            | Intent::CommentDelete { now, .. } => now,
+        }
+    }
+
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {

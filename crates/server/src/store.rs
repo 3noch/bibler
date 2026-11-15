@@ -28,7 +28,12 @@ pub trait Store: Send + Sync {
     fn create_session(&self, token_hash: &str, owner: &str, now: i64) -> Result<(), String>;
     /// # Errors
     /// On storage failure.
-    fn session_owner(&self, token_hash: &str) -> Result<Option<OwnerId>, String>;
+    fn session_owner(&self, token_hash: &str, now: i64) -> Result<Option<OwnerId>, String>;
+    /// Renew a session in use, if due (`api::accounts::RENEW_SESSION`).
+    ///
+    /// # Errors
+    /// On storage failure.
+    fn renew_session(&self, token_hash: &str, now: i64) -> Result<(), String>;
     /// Apply `author`'s op to `space`'s rows exactly once (by `op_id`). The space is the data owner (a personal
     /// space's id is its owner's), so a group's members share its rows (`space::apply_by`).
     ///
@@ -310,15 +315,30 @@ impl Store for SqliteStore {
 
     fn create_session(&self, token_hash: &str, owner: &str, now: i64) -> Result<(), String> {
         let (h, o) = (token_hash.to_string(), owner.to_string());
-        self.write(move |w| w.accounts.execute(sql::CREATE_SESSION, params![h, o, now]))?
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        self.write(move |w| {
+            let expired = now.saturating_sub(sql::SESSION_MAX_AGE_MS);
+            w.accounts.execute(sql::PRUNE_SESSIONS, params![expired, sql::SESSION_PRUNE_BATCH])?;
+            w.accounts.execute(sql::CREATE_SESSION, params![h, o, now])
+        })?
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     }
 
-    fn session_owner(&self, token_hash: &str) -> Result<Option<OwnerId>, String> {
+    fn session_owner(&self, token_hash: &str, now: i64) -> Result<Option<OwnerId>, String> {
+        let expired = now.saturating_sub(sql::SESSION_MAX_AGE_MS);
         self.read("", |c| {
-            c.query_row(sql::SESSION_OWNER, [token_hash], |r| r.get(0)).optional().map_err(|e| e.to_string())
+            c.query_row(sql::SESSION_OWNER, params![token_hash, expired], |r| r.get(0))
+                .optional()
+                .map_err(|e| e.to_string())
         })
+    }
+
+    fn renew_session(&self, token_hash: &str, now: i64) -> Result<(), String> {
+        let h = token_hash.to_string();
+        let due = now.saturating_sub(sql::SESSION_RENEW_MS);
+        self.write(move |w| w.accounts.execute(sql::RENEW_SESSION, params![now, h, due]))?
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     fn apply(&self, space: &str, author: &str, op: &Op, now: i64) -> Result<Applied, ApplyError> {

@@ -118,7 +118,7 @@ in one `tag_delete`) as `too_large` before writing; tested in `tests/retention.r
 tag is now refused rather than possible; making `tag_delete` not list every tagging would lift that (a fixtures and
 ops change).
 
-### - [ ] S4 (Medium) Client timestamps are trusted
+### - [x] S4 (Medium) Client timestamps are trusted
 
 `crates/api/src/check.rs:158` (`check_op` never looks at `now`); used throughout `crates/ops`.
 
@@ -130,7 +130,9 @@ imprecisely (their copy of the row then differs from the server's, so reverts of
 Fix: in `check_op`, require `0 <= now <= server_now + some slack` (an hour, as `check_history` does). A lower bound
 can't be strict (offline edits arrive late), but 0 and the upper bound cost nothing. Mirror it in `check.ts`.
 
-### - [ ] S5 (Medium) Member emails are visible to every member
+**Done:** both servers clamp `now` into `[server time - 1 year, server time]` before applying (`api::check::clamp_time`), rather than rejecting: a device whose clock is off keeps its edits, and its optimistic copy is corrected by the change it gets back. Not mirrored in `check.ts`: the offline-only build's server runs on the same clock as its client.
+
+### - [x] S5 (Medium) Member emails are visible to every member
 
 `crates/api/src/groups.rs:329` (`detail`).
 
@@ -140,7 +142,9 @@ can join anonymously. So a read link is also a way to list the group's email add
 Fix: return emails to admins only (others get the name, or "Anonymous"). Decide together with the open TODO on
 anonymous joins and write-enabled links.
 
-### - [ ] S6 (Medium) Sessions and anonymous owners live forever
+**Done:** `GET /api/groups/:id` gives emails to admins only; others see names (tested in `tests/groups.rs`).
+
+### - [x] S6 (Medium) Sessions and anonymous owners live forever
 
 `crates/api/src/accounts.rs` (`SESSION_OWNER`), `crates/api/src/session.rs:52`.
 
@@ -152,6 +156,8 @@ database without bound.
 Fix: check `created_at` in `SESSION_OWNER` (e.g. reject after 400 days, and refresh the cookie and row when older
 than 30), delete expired rows opportunistically, and on sign-out offer deleting all of the owner's sessions. For
 anonymous visitors, consider not creating the owner until the first write (or until a group is joined).
+
+**Done:** sessions expire 400 days after last use (`SESSION_MAX_AGE_MS`); `POST /api/session` (every app start) renews one over 30 days old and re-sends its cookie; each new session deletes up to 100 expired ones (index on `created_at`). Imported pre-spaces sessions count as renewed. Tested: `sessions_expire_unless_used_and_use_renews_them`. **Still open:** sign out everywhere, and not creating anonymous owners before they write.
 
 ### - [ ] S7 (Low) No limits on what a space or owner can store
 
@@ -179,7 +185,7 @@ author went back, but `write_row`'s `ON CONFLICT` clause doesn't update `author_
 disagree. Only the account itself can do it, and only to its own comments. Simplest: refuse `revert` when the
 target's kind is `reassign`.
 
-### - [ ] S10 (Low) Group administration isn't transactional
+### - [x] S10 (Low) Group administration isn't transactional
 
 `crates/api/src/groups.rs:254-273`, `:303`.
 
@@ -187,6 +193,8 @@ target's kind is `reassign`.
 leave a group with none. Also, when the last member leaves, the invites are deleted but the `groups` row and the
 space's data stay forever. Fix with a single conditional statement (`UPDATE … WHERE (SELECT COUNT(*) …) > 1`) and
 decide what deleting a group means (already on your "Not yet" list).
+
+**Done:** demotion and removal are single conditional statements, checked afterwards (tested: two admins, one may step down, then the other may not). **Still open:** what deleting a group means.
 
 ### - [ ] S11 (Low) Missing response headers
 

@@ -59,7 +59,7 @@ pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + '
 pub(crate) async fn owner_of(st: &Arc<AppState>, headers: &HeaderMap) -> Option<String> {
     let hash = token_hash(&session_token(headers)?);
     let store = st.store.clone();
-    blocking(move || store.session_owner(&hash)).await.ok()?.ok()?
+    blocking(move || store.session_owner(&hash, now_ms())).await.ok()?.ok()?
 }
 
 pub(crate) fn internal(e: &str) -> Response {
@@ -85,9 +85,19 @@ pub async fn session(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Res
         return (StatusCode::FORBIDDEN, "cross-origin").into_response();
     }
     if let Some(owner) = owner_of(&st, &headers).await {
-        let (store, o) = (st.store.clone(), owner.clone());
-        return match blocking(move || store.owner_identity(&o)).await {
-            Ok(Ok(account)) => session_json(&st, &owner, account.as_ref()).into_response(),
+        // In use: renew it (server side, and the cookie), so only sessions nobody uses expire.
+        let token = session_token(&headers).unwrap_or_default();
+        let (store, o, h) = (st.store.clone(), owner.clone(), token_hash(&token));
+        let account = blocking(move || {
+            store.renew_session(&h, now_ms())?;
+            store.owner_identity(&o)
+        })
+        .await;
+        return match account {
+            Ok(Ok(account)) => {
+                let cookie = [(header::SET_COOKIE, new_session_cookie(&st, &token))];
+                (cookie, session_json(&st, &owner, account.as_ref())).into_response()
+            }
             Ok(Err(e)) | Err(e) => internal(&e),
         };
     }
@@ -400,8 +410,9 @@ async fn handle_op(
     if let Err((code, message)) = api::check::check_op(&st.texts, &op) {
         return send(tx, &ServerMsg::Reject { op_id: &op.op_id, code, message }).await;
     }
-    let (store, s, o, op2) = (st.store.clone(), space.to_string(), owner.to_string(), op.clone());
-    match blocking(move || store.apply(&s, &o, &op2, now_ms())).await {
+    let (store, s, o, mut op2, now) = (st.store.clone(), space.to_string(), owner.to_string(), op.clone(), now_ms());
+    api::check::clamp_time(&mut op2, now);
+    match blocking(move || store.apply(&s, &o, &op2, now)).await {
         Ok(Ok(applied)) => send(tx, &ServerMsg::Ack { op_id: &op.op_id, seq: applied.change.seq }).await,
         Ok(Err(ApplyError::Op(e))) => {
             send(tx, &ServerMsg::Reject { op_id: &op.op_id, code: e.code(), message: e.to_string() }).await

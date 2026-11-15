@@ -352,7 +352,8 @@ impl Space {
         }
         self.create()?;
         let now = now_ms();
-        let (space_id, author, op2) = (socket.space.clone(), socket.owner.clone(), op.clone());
+        let (space_id, author, mut op2) = (socket.space.clone(), socket.owner.clone(), op.clone());
+        api::check::clamp_time(&mut op2, now);
         match self.atomic(move |db| space::apply_by(db, &space_id, &author, &op2, now)) {
             Ok(applied) => {
                 if !applied.duplicate {

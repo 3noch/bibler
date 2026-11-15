@@ -76,6 +76,8 @@ fn create_invite_join_roles_and_leave() {
     assert_eq!(call(&db, "bob", "POST", "/join", &json!({"token": old})).body["error"], "bad_invite");
     let joined = call(&db, "bob", "POST", "/join", &json!({"token": read})).body;
     assert_eq!((joined["role"].as_str(), joined.get("invites")), (Some("read"), None), "only admins see links");
+    assert_eq!(joined["members"][0]["name"], "Ann");
+    assert_eq!(joined["members"][0]["email"], json!(null), "or emails");
     assert_eq!(run(role_of(&db, &id, "bob")).unwrap(), Some(Role::Read));
     assert!(!Role::Read.can_write() && Role::Edit.can_write());
     let list = call(&db, "bob", "GET", "/groups", &none).body;
@@ -94,6 +96,13 @@ fn create_invite_join_roles_and_leave() {
     let ann = format!("/groups/{id}/members/ann");
     assert_eq!(call(&db, "ann", "PUT", &ann, &json!({"role": "read"})).body["error"], "last_admin");
     assert_eq!(call(&db, "ann", "DELETE", &ann, &none).body["error"], "last_admin");
+    assert_eq!(run(role_of(&db, &id, "ann")).unwrap(), Some(Role::Admin), "still a member, still admin");
+    // Two admins: one may step down, then the other may not.
+    call(&db, "ann", "PUT", &bob, &json!({"role": "admin"}));
+    assert_eq!(call(&db, "bob", "PUT", &ann, &json!({"role": "edit"})).status, 200);
+    assert_eq!(call(&db, "bob", "PUT", &bob, &json!({"role": "edit"})).body["error"], "last_admin");
+    call(&db, "bob", "PUT", &ann, &json!({"role": "admin"}));
+    call(&db, "ann", "PUT", &bob, &json!({"role": "edit"}));
     // Anyone can leave; admins can remove.
     assert_eq!(call(&db, "bob", "DELETE", &bob, &none).kicks, [(id.clone(), "bob".to_string())]);
     assert_eq!(run(role_of(&db, &id, "bob")).unwrap(), None);
