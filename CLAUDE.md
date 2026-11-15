@@ -19,7 +19,9 @@ local-first. No WASM (decided: duplicate small algorithms in TS and Rust, keep t
   inherited by wrangler environments, so `[env.qa]` repeats them; secrets are per environment;
   all rebuild `build/cloudflare/assets` (client in server mode + `build/text` + `texts.json` + `_headers`).
   Deploy on push = Cloudflare Workers Builds (dashboard; README): root `crates/cloudflare`, deploy command
-  `./ci.sh deploy --env qa`; `ci.sh` installs Rust via rustup (the build image has none), runs the Makefile and
+  `./ci.sh deploy --env qa`; `ci.sh` installs Rust via a pinned, checksummed rustup-init (the build image has none), applies the
+  accounts D1 migrations (`crates/cloudflare/migrations/`, checked against `api::accounts::SCHEMA` by
+  `api/tests/d1_migrations.rs`; a schema change needs both), runs the Makefile and
   wrangler (pinned version in the script). Trial-run from a fresh clone with `--dry-run` (~4 min, nothing cached).
   `make check` also runs clippy for `wasm32-unknown-unknown` on `crates/cloudflare` (it compiles natively too).
 - **GitHub Pages (offline-only build)**: `make pages` -> `build/pages/` (client built with `VITE_SYNC=local`,
@@ -265,7 +267,7 @@ Rust: `crates/normalize/src/lib.rs`).
   `/api/*` (everything else is Workers Static Assets: client + text, no SPA fallback (`not_found_handling =
   "none"`: the app lives at `/` with hash routes, and an `index.html` answer to a missing `/assets/*` was cached as
   immutable), `_headers` for caching); accounts
-  in D1 (binding `ACCOUNTS`, schema created once per isolate from `api::accounts::SCHEMA`); one SQLite-backed Durable
+  in D1 (binding `ACCOUNTS`, schema from D1 migrations applied at deploy); one SQLite-backed Durable
   Object `Space` per space (`id_from_name(space)`), running `crates/space` over `SqlStorage` with the WebSocket
   hibernation API. Its schema is created by the first write (2026-10-22), not when it starts, so a visitor who only
   reads (every visitor's hello reads their personal space) stores nothing; until then reads answer as an empty space

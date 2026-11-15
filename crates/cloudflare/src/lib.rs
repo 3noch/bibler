@@ -90,16 +90,9 @@ fn forbidden() -> Result<Response> {
 
 // ---- accounts (D1) ----
 
-/// The accounts database, its schema created once per isolate.
+/// The accounts database. Its schema comes from D1 migrations (`migrations/`, applied before each deploy).
 async fn accounts(env: &Env) -> Result<D1Database> {
-    thread_local!(static READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
-    let db = env.d1("ACCOUNTS")?;
-    if !READY.get() {
-        let statements = sql::schema_statements().into_iter().map(|s| db.prepare(s)).collect();
-        db.batch(statements).await?;
-        READY.set(true);
-    }
-    Ok(db)
+    env.d1("ACCOUNTS")
 }
 
 fn js(s: &str) -> JsValue {

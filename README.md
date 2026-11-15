@@ -51,6 +51,9 @@ make dev       # http://localhost:5173
   wrangler d1 create bible-tags-qa-accounts   # QA: put the id into wrangler.toml under [env.qa]
   wrangler d1 create bible-tags-accounts      # production: put the id into the top-level [[d1_databases]]
   ```
+  - The accounts database's tables come from `crates/cloudflare/migrations/` (D1 migrations): `make cloudflare-qa`,
+    `make cloudflare-deploy` and `ci.sh deploy` apply any new ones before deploying (`make cloudflare-dev` and the
+    tests apply them locally). The API token a Workers Build uses needs D1 edit permission for that step.
   - QA: `make cloudflare-qa` from the repo root; it prints the `bible-tags-qa.<subdomain>.workers.dev` URL.
   - Production: the domain's DNS must be on Cloudflare (register it there, or point its nameservers at
     Cloudflare). Uncomment `routes` in `wrangler.toml` with your domain, then `make cloudflare-deploy` (it refuses

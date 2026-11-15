@@ -126,6 +126,7 @@ $(WORKER_BUILD):
 	cargo install --locked worker-build@0.8.7 --root build/tools
 
 cloudflare-dev: cloudflare-assets $(WORKER_BUILD)
+	$(WRANGLER) d1 migrations apply ACCOUNTS --local
 	$(WRANGLER) dev --ip 127.0.0.1
 
 # End-to-end: wrangler dev with throwaway state + a fake Google (crates/cloudflare/test/run.sh).
@@ -133,11 +134,13 @@ cloudflare-test: cloudflare-assets $(WORKER_BUILD)
 	PATH="$(CURDIR)/build/tools/bin:$$PATH" crates/cloudflare/test/run.sh
 
 cloudflare-qa: cloudflare-assets $(WORKER_BUILD)
+	$(WRANGLER) d1 migrations apply ACCOUNTS --remote --env qa
 	$(WRANGLER) deploy --env qa
 
 # Production serves only its custom domain (wrangler.toml `routes`), so refuse until one is set.
 cloudflare-deploy: cloudflare-assets $(WORKER_BUILD)
 	@grep -q '^routes' crates/cloudflare/wrangler.toml || { echo "Set production's domain (routes) in crates/cloudflare/wrangler.toml first; for QA use make cloudflare-qa"; exit 1; }
+	$(WRANGLER) d1 migrations apply ACCOUNTS --remote
 	$(WRANGLER) deploy
 
 clean:

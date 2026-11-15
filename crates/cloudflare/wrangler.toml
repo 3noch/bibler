@@ -30,12 +30,14 @@ not_found_handling = "none"
 # text.
 run_worker_first = ["/api/*", "/text/bsb-restricted-v1/*"]
 
-# Accounts: owners, sessions, identities (schema: api::accounts::SCHEMA, created on first use).
+# Accounts: owners, sessions, identities, groups. Schema: `migrations/` (checked against api::accounts::SCHEMA by
+# api's tests), applied with `wrangler d1 migrations apply ACCOUNTS --remote [--env qa]` before each deploy (ci.sh).
 # Before the first production deploy: `wrangler d1 create bible-tags-accounts` and put its id here.
 [[d1_databases]]
 binding = "ACCOUNTS"
 database_name = "bible-tags-accounts"
 database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
 
 # One Durable Object per space (named by the space id), each with its own SQLite database.
 [durable_objects]
@@ -56,6 +58,7 @@ preview_urls = true
 binding = "ACCOUNTS"
 database_name = "bible-tags-qa-accounts"
 database_id = "b9fad920-cfcf-4e24-b857-e2feb3d6288d"
+migrations_dir = "migrations"
 
 [env.qa.durable_objects]
 bindings = [{ name = "SPACES", class_name = "Space" }]

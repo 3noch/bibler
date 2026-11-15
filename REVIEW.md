@@ -236,7 +236,7 @@ depend on a check elsewhere.
 
 **Done:** the kick, export and reassign URLs encode their values.
 
-### - [~] S14 (Low) Build pipeline pins
+### - [x] S14 (Low) Build pipeline pins
 
 - `crates/cloudflare/ci.sh:21` pipes `sh.rustup.rs` into a shell on every deploy build.
 - `.github/workflows/pages.yml:23-45` pins actions by tag, not commit SHA; the job has `pages: write` and
@@ -250,7 +250,10 @@ via SQLite CVE-2026-119375, four in rustls, rustls-webpki, webpki-roots, tokio) 
 fixed by updates: rusqlite 0.40 -> 0.42 (the only breaking bump; no code changes needed), the rest in-range, plus
 `npm audit fix` (default.nix `npmDepsHash` updated; `nix-build -A client` checked). Both audits now report nothing.
 Not added to `make check`, which shouldn't fail on a new advisory unrelated to the change being checked.
-**Not done:** `ci.sh` still pipes rustup's installer into a shell; source maps still ship (your call).
+`ci.sh` now downloads `rustup-init` 1.29.3 for the build machine's architecture and checks its sha256 (pinned in the
+script, computed from the binaries) before running it; checked on macOS with coreutils (a good and a wrong
+checksum), not yet in the Linux build image. Source maps keep shipping: the repository is public, so they reveal
+nothing the source doesn't.
 
 ---
 
@@ -349,12 +352,20 @@ before `start` and reaches it: query `start_ord BETWEEN ?start AND ?end` and uni
 
 **Done:** the writer evicts the least recently used connection; empty-space readers are pooled; accounts keep up to 16 pooled readers. The single writer thread is unchanged.
 
-### - [ ] P7 (Low) The accounts schema runs on every isolate start
+### - [x] P7 (Low) The accounts schema runs on every isolate start
 
 `crates/cloudflare/src/lib.rs:85`.
 
 Each new Worker isolate sends the whole `CREATE … IF NOT EXISTS` batch to D1 before its first request. Move the
 schema to wrangler D1 migrations run at deploy.
+
+**Done:** `crates/cloudflare/migrations/0001_accounts.sql`; `ci.sh deploy` (unless `--dry-run`), `make cloudflare-qa`
+and `make cloudflare-deploy` run `wrangler d1 migrations apply ACCOUNTS --remote` (with the same `--env`) first;
+`make cloudflare-dev` and `test/run.sh` apply them locally. The Worker no longer sends the schema. `api/tests/
+d1_migrations.rs` applies the migrations and `api::accounts::schema_statements` to empty databases and requires the
+same tables and indexes, so the self-hosted schema and D1's can't drift (a new schema change needs both: a statement
+in `SCHEMA` and a new migration file). Checked: `make cloudflare-test` (schema from migrations only) and `ci.sh`'s
+`--env` handling; not yet run against a real D1.
 
 ### - [x] P8 (Low) Sign-in merge is quadratic and unbounded
 
