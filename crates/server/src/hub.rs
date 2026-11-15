@@ -1,6 +1,7 @@
-//! Per-space fan-out to that space's open sockets (`tokio::sync::broadcast`): committed changes (published on the
-//! store's writer thread, in seq order) and kicks (a member's role changed or they left: their sockets close).
-//! A space has a channel only while some socket is subscribed.
+//! Fan-out to open sockets (`tokio::sync::broadcast`): a space's committed changes go to every socket in it
+//! (published on the store's writer thread, in seq order); a member's kicks (their role changed or they left: their
+//! sockets close) and reading history go only to that member's sockets there, so one member's scrolling wakes no one
+//! else. A channel exists only while some socket is subscribed to it.
 
 use ops::Change;
 use std::collections::HashMap;
@@ -12,56 +13,75 @@ const CAPACITY: usize = 256;
 #[derive(Debug, Clone)]
 pub enum Event {
     Change(Arc<Change>),
-    /// Close this owner's sockets.
-    Kick(String),
-    /// This owner's reading history changed (`space::put_history`): their sockets pass it on.
-    History(String, Arc<Vec<space::HistoryEntry>>),
+    /// Close this member's sockets.
+    Kick,
+    /// This member's reading history changed (`space::put_history`): their sockets pass it on.
+    History(Arc<Vec<space::HistoryEntry>>),
 }
 
 #[derive(Default)]
 pub struct Hub {
-    spaces: Mutex<HashMap<String, broadcast::Sender<Event>>>,
+    /// By space id (changes) or by [`member_key`] (kicks, history).
+    channels: Mutex<HashMap<String, broadcast::Sender<Event>>>,
 }
 
-/// A socket's subscription; the space's channel is freed when its last subscription drops.
+fn member_key(space: &str, owner: &str) -> String {
+    format!("{space}\0{owner}") // ids never hold a NUL
+}
+
+/// A socket's subscription: its space's channel and its member's. Channels are freed when their last subscription
+/// drops.
 pub struct Subscription<'a> {
-    rx: Option<broadcast::Receiver<Event>>,
+    space: Option<broadcast::Receiver<Event>>,
+    member: Option<broadcast::Receiver<Event>>,
     hub: &'a Hub,
-    space: String,
+    keys: [String; 2],
 }
 
 impl Subscription<'_> {
-    /// The next event, as `broadcast::Receiver::recv`.
+    /// The next event from either channel, as `broadcast::Receiver::recv`.
     ///
     /// # Errors
-    /// `Lagged` if this socket fell behind the channel; `Closed` never in practice (the hub keeps the sender).
+    /// `Lagged` if this socket fell behind a channel; `Closed` never in practice (the hub keeps the senders).
     pub async fn recv(&mut self) -> Result<Event, broadcast::error::RecvError> {
-        match &mut self.rx {
-            Some(rx) => rx.recv().await,
-            None => Err(broadcast::error::RecvError::Closed),
+        match (&mut self.space, &mut self.member) {
+            (Some(space), Some(member)) => tokio::select! {
+                e = space.recv() => e,
+                e = member.recv() => e,
+            },
+            _ => Err(broadcast::error::RecvError::Closed),
         }
     }
 }
 
 impl Drop for Subscription<'_> {
     fn drop(&mut self) {
-        drop(self.rx.take());
+        drop(self.space.take());
+        drop(self.member.take());
         // Under the lock, so a subscribe in between keeps the channel (it counts as a receiver).
-        let mut spaces = self.hub.lock();
-        if spaces.get(&self.space).is_some_and(|tx| tx.receiver_count() == 0) {
-            spaces.remove(&self.space);
+        let mut channels = self.hub.lock();
+        for key in &self.keys {
+            if channels.get(key).is_some_and(|tx| tx.receiver_count() == 0) {
+                channels.remove(key);
+            }
         }
     }
 }
 
 impl Hub {
-    pub fn subscribe(&self, space: &str) -> Subscription<'_> {
-        let rx = self.lock().entry(space.to_string()).or_insert_with(|| broadcast::channel(CAPACITY).0).subscribe();
-        Subscription { rx: Some(rx), hub: self, space: space.to_string() }
+    /// Subscribe a socket of `owner` in `space`.
+    pub fn subscribe(&self, space: &str, owner: &str) -> Subscription<'_> {
+        let keys = [space.to_string(), member_key(space, owner)];
+        let mut channels = self.lock();
+        let mut rx =
+            |k: &String| channels.entry(k.clone()).or_insert_with(|| broadcast::channel(CAPACITY).0).subscribe();
+        let (space, member) = (rx(&keys[0]), rx(&keys[1]));
+        drop(channels);
+        Subscription { space: Some(space), member: Some(member), hub: self, keys }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, broadcast::Sender<Event>>> {
-        self.spaces.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.channels.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn publish(&self, space: &str, change: &Change) {
@@ -69,18 +89,18 @@ impl Hub {
     }
 
     pub fn kick(&self, space: &str, owner: &str) {
-        self.send(space, Event::Kick(owner.to_string()));
+        self.send(&member_key(space, owner), Event::Kick);
     }
 
     pub fn history(&self, space: &str, owner: &str, entries: Vec<space::HistoryEntry>) {
-        self.send(space, Event::History(owner.to_string(), Arc::new(entries)));
+        self.send(&member_key(space, owner), Event::History(Arc::new(entries)));
     }
 
-    fn send(&self, space: &str, event: Event) {
-        let mut spaces = self.lock();
-        if let Some(tx) = spaces.get(space) {
+    fn send(&self, key: &str, event: Event) {
+        let mut channels = self.lock();
+        if let Some(tx) = channels.get(key) {
             if tx.send(event).is_err() {
-                spaces.remove(space); // nobody listening any more
+                channels.remove(key); // nobody listening any more
             }
         }
     }
@@ -91,23 +111,38 @@ mod tests {
     use super::{Event, Hub};
 
     #[tokio::test]
-    async fn a_space_has_a_channel_only_while_subscribed() {
+    async fn channels_exist_only_while_subscribed() {
         let hub = Hub::default();
         let channels = || hub.lock().len();
-        let a = hub.subscribe("s");
-        let mut b = hub.subscribe("s");
-        let other = hub.subscribe("t");
-        assert_eq!(channels(), 2);
+        let a = hub.subscribe("s", "x");
+        let mut b = hub.subscribe("s", "x");
+        let other = hub.subscribe("t", "x");
+        assert_eq!(channels(), 4, "s, s/x, t, t/x");
         drop(a);
-        assert_eq!(channels(), 2, "b still listens");
+        assert_eq!(channels(), 4, "b still listens");
         hub.kick("s", "x");
-        assert!(matches!(b.recv().await, Ok(Event::Kick(who)) if who == "x"));
+        assert!(matches!(b.recv().await, Ok(Event::Kick)));
         drop(b);
-        assert_eq!(channels(), 1, "s is freed");
+        assert_eq!(channels(), 2, "s and s/x are freed");
         drop(other);
         assert_eq!(channels(), 0);
-        let mut again = hub.subscribe("s");
+        let mut again = hub.subscribe("s", "y");
         hub.kick("s", "y");
-        assert!(matches!(again.recv().await, Ok(Event::Kick(who)) if who == "y"), "a fresh channel works");
+        assert!(matches!(again.recv().await, Ok(Event::Kick)), "a fresh channel works");
+    }
+
+    #[tokio::test]
+    async fn a_members_events_reach_only_their_sockets() {
+        let hub = Hub::default();
+        let mut mine = hub.subscribe("s", "x");
+        let mut theirs = hub.subscribe("s", "y");
+        hub.history("s", "x", vec![]);
+        hub.kick("s", "x");
+        assert!(matches!(mine.recv().await, Ok(Event::History(_))));
+        assert!(matches!(mine.recv().await, Ok(Event::Kick)));
+        let change = ops::Change { seq: 1, op_id: "o".into(), kind: "paint".into(), rows: vec![] };
+        hub.publish("s", &change);
+        assert!(matches!(theirs.recv().await, Ok(Event::Change(c)) if c.seq == 1), "y saw only the change");
+        assert!(matches!(mine.recv().await, Ok(Event::Change(_))));
     }
 }

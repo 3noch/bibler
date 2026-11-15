@@ -192,7 +192,7 @@ fn opt_text(v: &Value) -> Json {
 
 fn group_name(body: &Json) -> Option<String> {
     let name = body["name"].as_str()?.trim();
-    let ok = !name.is_empty() && name.chars().count() <= 100 && !name.chars().any(char::is_control);
+    let ok = !name.is_empty() && name.chars().count() <= 100 && !name.chars().any(ops::unfit_in_name);
     ok.then(|| name.to_string())
 }
 

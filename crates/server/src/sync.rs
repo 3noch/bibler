@@ -220,7 +220,7 @@ async fn hello(st: &AppState, rx: &mut Rx, tx: &mut Tx) -> Option<Hello> {
 async fn run_socket(socket: WebSocket, st: Arc<AppState>, owner: String, space: String) {
     let (mut tx, mut rx) = socket.split();
     // Subscribe before replaying, so nothing committed in between is missed (duplicates are skipped by seq).
-    let mut live = st.hub.subscribe(&space);
+    let mut live = st.hub.subscribe(&space, &owner);
     // The role was checked before the upgrade, but a removal or role change may have landed since, and its kick
     // reached no one (we weren't subscribed). Check again now that a later kick will reach us.
     let role = match api::groups::role_of(&crate::groups::Accounts(st.store.clone()), &space, &owner).await {
@@ -278,14 +278,12 @@ async fn run_socket(socket: WebSocket, st: Arc<AppState>, owner: String, space: 
                 }
             },
             event = live.recv() => match event {
-                Ok(Event::Kick(who)) => {
-                    if who == owner {
-                        let _ = send(&mut tx, &ServerMsg::Error { message: "membership changed; reconnect" }).await;
-                        return;
-                    }
+                Ok(Event::Kick) => {
+                    let _ = send(&mut tx, &ServerMsg::Error { message: "membership changed; reconnect" }).await;
+                    return;
                 }
-                Ok(Event::History(who, entries)) => {
-                    if who == owner && wants_history && !send(&mut tx, &ServerMsg::History { entries: &entries }).await {
+                Ok(Event::History(entries)) => {
+                    if wants_history && !send(&mut tx, &ServerMsg::History { entries: &entries }).await {
                         return;
                     }
                 }

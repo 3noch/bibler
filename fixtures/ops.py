@@ -136,6 +136,10 @@ case("tag_create refuses U+0085 (a C1 control) too", create("C", "Ga\u0085mma"),
 case("tag_create trims a trailing newline (White_Space) before looking for controls", create("C", "Gamma\n"),
      [rc(None, tag("C", "Gamma", "#00ff00", c=1000))])
 case("tag_update refuses a control character in the name", update("A", name="Al\u0000pha"), error="bad_name")
+case("tag_create refuses a bidi override (U+202E) in the name", create("C", "Ga\u202emma"), error="bad_name")
+case("tag_create refuses a bidi isolate (U+2066) in the name", create("C", "Ga\u2066mma"), error="bad_name")
+case("tag_create keeps a zero-width joiner (U+200D, needed by some scripts)", create("C", "Ga\u200dmma"),
+     [rc(None, tag("C", "Ga\u200dmma", "#00ff00", c=1000))])
 case("tag_create with a bad color", create("C", "Gamma", color="red"), error="bad_color")
 case("tag_create reusing a deleted tag's id", create("X", "Gamma"), error="id_exists")
 case("tag_update renames and bumps updated_at", update("A", name="Alpha2"),

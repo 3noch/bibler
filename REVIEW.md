@@ -460,7 +460,7 @@ from an I/O error (e.g. two concurrent first sign-ins of one identity surface as
 Durable Object and D1 errors by message. The concurrent first sign-in now works: the second insert of the identity
 breaks its key, and `sign_in_with` decides once more and finds the first's account (tested by injecting the race).
 
-### - [~] Q6 Small things
+### - [x] Q6 Small things
 
 - `crates/api/src/groups.rs:103` and `:281`: `role_of` and `membership` are the same query; `:202` treats an
   unparseable body as `null` (a malformed request then reports `bad_name` rather than 400).
@@ -477,8 +477,12 @@ breaks its key, and `sign_in_with` decides once more and finds the first's accou
 
 **Partly done:** `role_of` reuses `membership`; an unparseable groups body is `400 bad_request`; `ServerMsg::json`
 `expect`s (documented as unreachable); the client closes the socket on a frame it can't parse; tag and group names
-refuse control characters (Unicode Cc) in both languages, with four new fixture cases. The schema version is now an integer with one migration per version (`space::migrate`). **Not done:** history events
-waking every socket in a space, bidi characters (Cf, which also covers legitimate joiners in some scripts).
+refuse control characters (Unicode Cc) in both languages, with four new fixture cases. The schema version is now an integer with one migration per version (`space::migrate`). Then (2026-11-15): the hub
+gives each member its own channel for kicks and history, beside the space's for changes, so one member's scrolling
+wakes only their own sockets (hub tests; the Durable Object already sent history by socket tag). Names also refuse
+the bidi embedding, override and isolate controls (U+202A-202E, U+2066-2069), in both languages and for groups;
+zero-width joiners and other format characters stay allowed (some scripts need them). Three new fixture cases (85);
+mutation-checked in both languages.
 
 ---
 

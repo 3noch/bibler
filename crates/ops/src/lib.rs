@@ -312,10 +312,18 @@ fn live_tag(src: &dyn RowSource, id: &str) -> Result<TagRow, OpError> {
     Ok(tag)
 }
 
+/// A character a tag or group name may not hold (see [`check_name`]).
+#[must_use]
+pub fn unfit_in_name(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 fn check_name(name: &str) -> Result<String, OpError> {
     let name = name.trim();
-    // No control characters (Unicode Cc): a tab or NUL in a name only makes lists confusing.
-    if name.is_empty() || name.chars().count() > MAX_TAG_NAME || name.chars().any(char::is_control) {
+    // No control characters (Unicode Cc: a tab or NUL in a name only makes lists confusing) and no bidi embedding,
+    // override or isolate controls (they make a name read differently from its order). Other format characters
+    // (zero-width joiners, marks) are left alone: some scripts need them.
+    if name.is_empty() || name.chars().count() > MAX_TAG_NAME || name.chars().any(unfit_in_name) {
         return Err(OpError::BadName);
     }
     Ok(name.to_string())
