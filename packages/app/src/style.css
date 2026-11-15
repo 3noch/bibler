@@ -571,6 +571,7 @@ button.primary:disabled { opacity: 0.45; cursor: default; }
 .account p { margin: 0 4px 12px; font-size: 0.9rem; line-height: 1.45; }
 .account .who { display: flex; align-items: center; gap: 12px; padding: 0 4px; }
 .who-text { flex: 1; min-width: 0; }
+.sign-outs { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .account .who .muted { overflow-wrap: anywhere; font-size: 0.85rem; }
 button.google, button.secondary {
   display: inline-flex; align-items: center; justify-content: center; gap: 10px; height: 40px; padding: 0 16px;

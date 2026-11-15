@@ -360,7 +360,7 @@ Rust: `crates/normalize/src/lib.rs`).
   they used to be lost): in each, `space::reassign_author` makes the account the author of its comments as an
   ordinary change (kind `reassign`, so open clients get it and the comments stay editable), its sockets there are
   kicked, then `groups::move_memberships` moves memberships (higher role wins) and `created_by`; signed in + other identity -> switch (new account if
-  unknown). Every sign-in rotates the session token. `POST /api/logout` deletes the session; the client then clears
+  unknown). Every sign-in rotates the session token. `POST /api/logout` deletes the session (`?everywhere=1`: all of the account's, and closes its sockets); the client then clears
   its base/outbox/undo and reloads. Config: env `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` (not flags), optional
   `--public-url`; redirect URI = `<origin>/api/auth/google/callback`. Client (`Account.tsx`): top-bar person button
   (initial when signed in) -> card with "Sign in with Google" or name/email + Sign out; sign-in is refused while

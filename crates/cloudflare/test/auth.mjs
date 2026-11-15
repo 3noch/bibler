@@ -166,5 +166,16 @@ assert.ok(!d3.msgs.some((m) => m.type === "change" && m.change.kind === "history
 assert.deepEqual((await d3.until((m) => m.type === "history")).entries, [entry("h1", G, 10)]);
 for (const d of [d1, d2, d3]) d.ws.close();
 
+// 5. Signing out everywhere ends every session of the account and closes its open sockets.
+const e1 = await signIn(undefined, { sub: "s9", name: "Eve", email: "eve@example.com" });
+const e2 = await signIn(undefined, { sub: "s9", name: "Eve", email: "eve@example.com" });
+const open = await sync(e2.cookie);
+await open.until((m) => m.type === "ready");
+const out = await fetch(B + "/api/logout?everywhere=1", { method: "POST", headers: { Origin: B, Cookie: e1.cookie } });
+assert.equal(out.status, 204);
+assert.equal((await session(e2.cookie)).account, null, "the other device's session ended");
+await open.until((m) => m.type === "error");
+open.ws.close();
+
 fake.close();
 console.log("cloudflare auth e2e: ok");

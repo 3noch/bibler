@@ -162,7 +162,12 @@ Fix: check `created_at` in `SESSION_OWNER` (e.g. reject after 400 days, and refr
 than 30), delete expired rows opportunistically, and on sign-out offer deleting all of the owner's sessions. For
 anonymous visitors, consider not creating the owner until the first write (or until a group is joined).
 
-**Done:** sessions expire 400 days after last use (`SESSION_MAX_AGE_MS`); `POST /api/session` (every app start) renews one over 30 days old and re-sends its cookie; each new session deletes up to 100 expired ones (index on `created_at`). Imported pre-spaces sessions count as renewed. Tested: `sessions_expire_unless_used_and_use_renews_them`. **Still open:** sign out everywhere, and not creating anonymous owners before they write.
+**Done:** sessions expire 400 days after last use (`SESSION_MAX_AGE_MS`); `POST /api/session` (every app start) renews one over 30 days old and re-sends its cookie; each new session deletes up to 100 expired ones (index on `created_at`). Imported pre-spaces sessions count as renewed. Tested: `sessions_expire_unless_used_and_use_renews_them`. Then (2026-11-15): **sign out everywhere** (`POST /api/logout?everywhere=1`, `api::accounts::logout_everywhere`;
+"Sign out everywhere" on the account card) deletes every session of the account and closes its sockets in its
+personal space and each group; another device then can't reconnect, and starts anonymous on its next load. Tested in
+`api/tests/accounts.rs`, the server's auth test and Cloudflare's `auth.mjs` (part 5: the other device's open socket
+is closed). **Decided against:** creating anonymous owners lazily. An owner is one small row whose id names its
+personal space before anything is written, and its session expires; it isn't worth a second kind of owner.
 
 ### - [x] S7 (Low) No limits on what a space or owner can store
 

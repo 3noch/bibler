@@ -1,6 +1,8 @@
 //! Sessions and signing in (`api::accounts`), against an in-memory accounts database and fake spaces.
 
-use api::accounts::{logout, open_session, session_owner, sign_in_with, Spaces, SESSION_MAX_AGE_MS, SESSION_RENEW_MS};
+use api::accounts::{
+    logout, logout_everywhere, open_session, session_owner, sign_in_with, Spaces, SESSION_MAX_AGE_MS, SESSION_RENEW_MS,
+};
 use api::groups::AccountsDb;
 use api::Identity;
 use rusqlite::Connection;
@@ -45,6 +47,10 @@ impl Spaces for FakeSpaces {
     }
     async fn reassign(&self, space: &str, from: &str, to: &str, _now: i64) -> Result<(), space::Error> {
         self.calls.borrow_mut().push(format!("reassign {space} {from} {to}"));
+        Ok(())
+    }
+    async fn kick(&self, space: &str, owner: &str) -> Result<(), space::Error> {
+        self.calls.borrow_mut().push(format!("kick {space} {owner}"));
         Ok(())
     }
 }
@@ -127,4 +133,27 @@ fn a_racing_first_sign_in_finds_the_account_the_other_made() {
     db.race.set(true);
     let t = run(sign_in_with(&db, &spaces, None, &google("g1"), 1)).unwrap();
     assert_eq!(run(session_owner(&db, Some(&t), 2)).unwrap().as_deref(), Some("other"));
+}
+
+#[test]
+fn signing_out_everywhere_ends_every_session_and_closes_the_sockets() {
+    let db = mem();
+    let spaces = FakeSpaces::default();
+    let t1 = run(sign_in_with(&db, &spaces, None, &google("g1"), 1)).unwrap();
+    let t2 = run(sign_in_with(&db, &spaces, None, &google("g1"), 2)).unwrap(); // another device
+    let owner = run(session_owner(&db, Some(&t1), 3)).unwrap().unwrap();
+    db.db
+        .execute_batch(&format!(
+            "INSERT INTO groups (id, name, created_by, created_at) VALUES ('grp', 'G', '{owner}', 0);
+             INSERT INTO memberships (space_id, owner_id, role, created_at) VALUES ('grp', '{owner}', 'admin', 0);"
+        ))
+        .unwrap();
+    let other = run(open_session(&db, None, 3)).unwrap(); // someone else's session stays
+    assert_eq!(run(logout_everywhere(&db, &spaces, Some(&t2), 4)).unwrap().as_deref(), Some(owner.as_str()));
+    for t in [&t1, &t2] {
+        assert_eq!(run(session_owner(&db, Some(t), 5)).unwrap(), None);
+    }
+    assert_eq!(run(session_owner(&db, Some(&other.token), 5)).unwrap(), Some(other.owner));
+    assert_eq!(*spaces.calls.borrow(), [format!("kick {owner} {owner}"), format!("kick grp {owner}")]);
+    assert_eq!(run(logout_everywhere(&db, &spaces, Some(&t1), 6)).unwrap(), None, "already gone");
 }

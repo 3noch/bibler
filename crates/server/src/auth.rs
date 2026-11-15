@@ -134,15 +134,34 @@ impl api::accounts::Spaces for Spaces {
         self.0.hub.kick(space, from);
         Ok(())
     }
+
+    #[allow(clippy::unused_async_trait_impl)] // the hub is synchronous
+    async fn kick(&self, space: &str, owner: &str) -> Result<(), space::Error> {
+        self.0.hub.kick(space, owner);
+        Ok(())
+    }
 }
 
-/// `POST /api/logout`.
-pub async fn logout(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+pub struct LogoutQuery {
+    /// End every session of this owner, not just this one.
+    #[serde(default)]
+    everywhere: Option<String>,
+}
+
+/// `POST /api/logout[?everywhere=1]`.
+pub async fn logout(State(st): State<Arc<AppState>>, headers: HeaderMap, q: Query<LogoutQuery>) -> Response {
     if !same_origin(&st, &headers) {
         return (StatusCode::FORBIDDEN, "cross-origin").into_response();
     }
     let db = crate::groups::Accounts(st.store.clone());
-    if let Err(e) = api::accounts::logout(&db, session_token(&headers).as_deref()).await {
+    let token = session_token(&headers);
+    let ended = if q.everywhere.is_some() {
+        api::accounts::logout_everywhere(&db, &Spaces(st.clone()), token.as_deref(), now_ms()).await.map(drop)
+    } else {
+        api::accounts::logout(&db, token.as_deref()).await
+    };
+    if let Err(e) = ended {
         return internal(&e);
     }
     let clear = api::session::clear_session_cookie(st.secure_cookies);

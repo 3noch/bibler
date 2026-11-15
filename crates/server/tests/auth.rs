@@ -264,6 +264,15 @@ async fn sign_in_links_merges_and_rotates_sessions() {
     assert_eq!(set_cookies(&headers)["bt_session"], "");
     let (s, fresh) = session(&srv, Some(&signed)).await;
     assert!(fresh.is_some() && s["account"].is_null());
+
+    // Signing out everywhere ends the account's other sessions too.
+    let (_, d1) = sign_in(&srv, None, "u1").await;
+    let (_, d2) = sign_in(&srv, None, "u1").await;
+    let (d1, d2) = (d1.unwrap(), d2.unwrap());
+    let req = Request::post("/api/logout?everywhere=1").header(header::COOKIE, &d1).body(Body::empty()).unwrap();
+    assert_eq!(call(&srv, req).await.0, StatusCode::NO_CONTENT);
+    let (s, _) = session(&srv, Some(&d2)).await;
+    assert!(s["account"].is_null(), "the other device's session ended");
 }
 
 #[tokio::test]

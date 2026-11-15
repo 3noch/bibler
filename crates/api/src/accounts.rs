@@ -67,6 +67,8 @@ pub const PRUNE_SESSIONS: &str =
     "DELETE FROM sessions WHERE token_hash IN (SELECT token_hash FROM sessions WHERE created_at <= ? LIMIT ?)";
 /// `(token_hash)`
 pub const DELETE_SESSION: &str = "DELETE FROM sessions WHERE token_hash = ?";
+/// `(owner_id)`: every session of an owner (sign out everywhere).
+pub const DELETE_OWNER_SESSIONS: &str = "DELETE FROM sessions WHERE owner_id = ?";
 /// `(provider, subject)` -> `owner_id`
 pub const IDENTITY_OWNER: &str = "SELECT owner_id FROM identities WHERE provider = ? AND subject = ?";
 /// `(provider, subject, owner_id, email, name, created_at)`
@@ -201,6 +203,32 @@ pub trait Spaces {
     /// # Errors
     /// On storage failure.
     async fn reassign(&self, space: &str, from: &str, to: &str, now: i64) -> Result<(), Error>;
+    /// Close `owner`'s sockets in `space`.
+    ///
+    /// # Errors
+    /// If the space can't be reached.
+    async fn kick(&self, space: &str, owner: &str) -> Result<(), Error>;
+}
+
+/// `POST /api/logout?everywhere=1`: end every session of the owner whose cookie holds `token` (a lost device, a
+/// shared computer), and close their open sockets (their personal space's and every group's), which then can't
+/// reconnect. Returns the owner, if the session was valid.
+///
+/// # Errors
+/// On storage failure.
+pub async fn logout_everywhere(
+    db: &impl AccountsDb,
+    spaces: &impl Spaces,
+    token: Option<&str>,
+    now: i64,
+) -> Result<Option<String>, Error> {
+    let Some(owner) = session_owner(db, token, now).await? else { return Ok(None) };
+    db.exec(DELETE_OWNER_SESSIONS, vec![owner.as_str().into()]).await?;
+    spaces.kick(&owner, &owner).await?;
+    for space in crate::groups::spaces_of(db, &owner).await? {
+        spaces.kick(&space, &owner).await?;
+    }
+    Ok(Some(owner))
 }
 
 /// Sign in with `identity` from the session whose cookie holds `token` (`sign_in` decides the account; an anonymous

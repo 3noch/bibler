@@ -598,11 +598,13 @@ export async function openTagStore(textIndex: (id: string) => Promise<TextIndex 
       }
       location.href = `/api/auth/google?return=${encodeURIComponent(location.hash)}`;
     },
-    /** End the session and forget this account's data on this device; the page restarts anonymous. */
-    async signOut() {
+    /** End the session (or, `everywhere`, every session of this account: other devices are signed out too) and
+     *  forget this account's data on this device; the page restarts anonymous. */
+    async signOut(everywhere = false) {
       const unsent = sync().pending.length > 0 || unsentElsewhere().length > 0;
       if (unsent && !confirm("Some changes haven't synced yet and will be lost. Sign out anyway?")) return;
-      const res = await fetch("/api/logout", { method: "POST", credentials: "same-origin" }).catch(() => undefined);
+      const url = everywhere ? "/api/logout?everywhere=1" : "/api/logout";
+      const res = await fetch(url, { method: "POST", credentials: "same-origin" }).catch(() => undefined);
       if (!res?.ok) {
         notify("Couldn't sign out (offline?). Try again when connected.");
         return;

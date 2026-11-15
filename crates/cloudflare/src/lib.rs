@@ -131,13 +131,18 @@ async fn session_route(req: &Request, env: &Env) -> Result<Response> {
     Ok(res)
 }
 
-/// `POST /api/logout`.
+/// `POST /api/logout[?everywhere=1]`.
 async fn logout(req: &Request, env: &Env) -> Result<Response> {
     if !same_origin(req)? {
         return forbidden();
     }
     let db = D1Accounts(accounts(env)?);
-    sql::logout(&db, cookie(req, session::COOKIE).as_deref()).await.map_err(object::rust)?;
+    let token = cookie(req, session::COOKIE);
+    if req.url()?.query_pairs().any(|(k, _)| k == "everywhere") {
+        sql::logout_everywhere(&db, &Spaces(env), token.as_deref(), now_ms()).await.map_err(object::rust)?;
+    } else {
+        sql::logout(&db, token.as_deref()).await.map_err(object::rust)?;
+    }
     let mut res = Response::empty()?.with_status(204);
     res.headers_mut().append("Set-Cookie", &session::clear_session_cookie(secure(req)))?;
     Ok(res)
@@ -256,6 +261,18 @@ impl sql::Spaces for Spaces<'_> {
     async fn reassign(&self, space: &str, from: &str, to: &str, _now: i64) -> std::result::Result<(), space::Error> {
         reassign(self.0, space, from, to).await.map_err(|e| space::Error::Storage(e.to_string()))
     }
+
+    async fn kick(&self, space: &str, owner: &str) -> std::result::Result<(), space::Error> {
+        kick(self.0, space, owner).await.map_err(|e| space::Error::Storage(e.to_string()))
+    }
+}
+
+/// Close `owner`'s sockets in `space` (its Durable Object's `/kick`).
+async fn kick(env: &Env, space: &str, owner: &str) -> Result<()> {
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post);
+    let url = format!("https://space/kick?owner={}", google::enc(owner));
+    space_stub(env, space)?.fetch_with_request(Request::new_with_init(&url, &init)?).await.map(drop)
 }
 
 /// Copy anonymous owner `from`'s live data (its personal space) into `into`'s personal space.
@@ -289,11 +306,7 @@ async fn reassign(env: &Env, space: &str, from: &str, to: &str) -> Result<()> {
     if res.status_code() != 200 {
         return Err(worker::Error::RustError(format!("reassign in {space}: HTTP {}", res.status_code())));
     }
-    let mut kick = RequestInit::new();
-    kick.with_method(Method::Post);
-    let url = format!("https://space/kick?owner={}", google::enc(from));
-    stub.fetch_with_request(Request::new_with_init(&url, &kick)?).await?;
-    Ok(())
+    kick(env, space, from).await
 }
 
 // ---- Sign in with Google ----

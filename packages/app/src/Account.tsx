@@ -37,9 +37,14 @@ export function AccountSection(props: { store: TagStore }) {
                 </Show>
                 <div class="muted">{acc().email ?? "Google account"}</div>
               </div>
-              <button class="link" onClick={() => void props.store.signOut()}>
-                Sign out
-              </button>
+              <div class="sign-outs">
+                <button class="link" onClick={() => void props.store.signOut()}>
+                  Sign out
+                </button>
+                <button class="link" title="Also on every other device signed in to this account" onClick={() => void props.store.signOut(true)}>
+                  Sign out everywhere
+                </button>
+              </div>
             </div>
           )}
         </Show>
