@@ -407,7 +407,7 @@ async fn handle_op(
             send(tx, &ServerMsg::Reject { op_id: &op.op_id, code: e.code(), message: e.to_string() }).await
         }
         Ok(Err(ApplyError::Refused(code))) => {
-            let message = "only its author can change a comment".into();
+            let message = space::refused_message(code).into();
             send(tx, &ServerMsg::Reject { op_id: &op.op_id, code, message }).await
         }
         // Not the op's fault (storage failed): a reject would make the client drop it for good, so close instead;

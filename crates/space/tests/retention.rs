@@ -119,3 +119,23 @@ fn a_replay_past_the_limit_is_a_reset_instead() {
     assert!(needs(1, 4, bytes - 1), "one byte too many");
     assert!(!needs(2, 3, bytes), "closer, so less to send");
 }
+
+#[test]
+fn a_change_too_large_to_store_is_refused_before_anything_is_written() {
+    let db = open();
+    apply(&db, "me", &tag(1), 1).unwrap();
+    // Taggings two words apart (never abutting), each its own row; deleting the tag tombstones every one of them.
+    let n = 3000; // about 350 bytes each in the change: just over MAX_CHANGE_BYTES
+    for i in 0..n {
+        let start = (2u32 << 24 | 1 << 16 | 1 << 8) + i * 2; // word ordinals; space doesn't check them
+        let paint = op(serde_json::json!({"op_id": format!("p{i}"), "kind": "paint", "tag": "T1", "text_id": "kjv",
+            "start": start, "end": start + 1, "new_id": format!("01JTAGGINGXXXXXXXXXXXXX{i:04}"), "now": 2}));
+        apply(&db, "me", &paint, 2).unwrap();
+    }
+    let before = db.total_changes();
+    let delete = op(serde_json::json!({"op_id": "del", "kind": "tag_delete", "id": "T1", "now": 3}));
+    assert!(matches!(apply(&db, "me", &delete, 3), Err(ApplyError::Refused("too_large"))));
+    assert_eq!(db.total_changes(), before, "nothing written");
+    let live: i64 = db.query_row("SELECT COUNT(*) FROM taggings WHERE deleted_at IS NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(live, i64::from(n));
+}

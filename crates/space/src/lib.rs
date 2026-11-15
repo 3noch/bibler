@@ -166,7 +166,8 @@ pub fn init(db: &impl Db) -> Result<(), String> {
 pub enum ApplyError {
     /// The op is invalid against the owner's rows (a stable code the client understands).
     Op(OpError),
-    /// Not allowed for this author (e.g. `not_author`: editing someone else's comment); nothing was written.
+    /// Not allowed (nothing was written): `not_author` (editing someone else's comment) or `too_large` (its change
+    /// would exceed [`MAX_CHANGE_BYTES`]).
     Refused(&'static str),
     /// Storage failure; the op had no effect.
     Internal(String),
@@ -183,6 +184,21 @@ pub struct Applied {
     pub change: Change,
     /// The op id was already applied by this owner; `change` is the original result.
     pub duplicate: bool,
+}
+
+/// The largest change (its stored JSON) an op may make. A Durable Object row holds at most 2 MB and every change is
+/// also sent whole to each socket, so a bigger one (deleting a tag with a few thousand taggings) is refused before
+/// anything is written, rather than failing halfway.
+pub const MAX_CHANGE_BYTES: usize = 900 * 1024;
+
+/// The message for an [`ApplyError::Refused`] code.
+#[must_use]
+pub fn refused_message(code: &str) -> &'static str {
+    match code {
+        "not_author" => "only its author can change a comment",
+        "too_large" => "this change is too large to save at once",
+        _ => "not allowed",
+    }
 }
 
 /// Apply `owner`'s op exactly once (by `(owner, op_id)`), assigning the space's next seq.
@@ -242,11 +258,15 @@ pub fn apply_by(db: &impl Db, owner: &str, author: &str, op: &Op, now: i64) -> R
     }
     let seq = db.query("SELECT COALESCE(MAX(seq), 0) + 1 FROM changes", &[])?;
     change.seq = u64::try_from(int(&seq[0][0])?).map_err(|e| e.to_string())?;
+    let payload = serde_json::to_string(&change).map_err(|e| e.to_string())?;
+    if payload.len() > MAX_CHANGE_BYTES {
+        return Err(ApplyError::Refused("too_large"));
+    }
     join(db, owner, now)?;
     for rc in &change.rows {
         write_row(db, owner, &rc.after)?;
     }
-    insert_change(db, owner, &change, now)?;
+    insert_payload(db, owner, &change, payload, now)?;
     Ok(Applied { change, duplicate: false })
 }
 
@@ -468,7 +488,10 @@ fn join(db: &impl Db, owner: &str, now: i64) -> Result<(), String> {
 }
 
 fn insert_change(db: &impl Db, owner: &str, c: &Change, now: i64) -> Result<(), String> {
-    let payload = serde_json::to_string(c).map_err(|e| e.to_string())?;
+    insert_payload(db, owner, c, serde_json::to_string(c).map_err(|e| e.to_string())?, now)
+}
+
+fn insert_payload(db: &impl Db, owner: &str, c: &Change, payload: String, now: i64) -> Result<(), String> {
     db.exec(
         "INSERT INTO changes (seq, owner_id, op_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         &[c.seq.into(), owner.into(), (&c.op_id).into(), (&c.kind).into(), payload.into(), now.into()],

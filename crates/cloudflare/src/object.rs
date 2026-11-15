@@ -4,7 +4,8 @@
 //!
 //! A Durable Object runs one event at a time, and nothing below awaits between reading and writing, so each op (and
 //! each replay) is atomic and every socket sees changes in seq order without a hub: a change is sent to every ready
-//! socket right after it is stored. `space::apply` checks everything before its first write (there is no rollback).
+//! socket right after it is stored. Every write runs inside `transactionSync` ([`Space::atomic`]), so a write that
+//! fails partway (storage full, a row over the size limit) leaves nothing behind.
 //!
 //! Only the Worker can reach a Durable Object; it authenticates the session, checks the owner's role in the space
 //! (`api::groups`, for an early 403) and passes them in headers; the object checks the role again itself (see
@@ -29,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use space::{ApplyError, Db, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use worker::{
     durable_object, DurableObject, Env, Request, Response, Result, SqlStorage, SqlStorageValue, State, WebSocket,
     WebSocketIncomingMessage, WebSocketPair,
@@ -39,6 +41,9 @@ pub struct Space {
     state: State,
     env: Env,
     db: Sql,
+    /// `ctx.storage` and its `transactionSync` (workers-rs doesn't wrap it), for [`Space::atomic`].
+    storage: JsValue,
+    transaction_sync: js_sys::Function,
     /// The schema exists (something was written); see the module docs.
     created: Cell<bool>,
     texts: Rc<RefCell<Texts>>,
@@ -73,6 +78,13 @@ struct Socket {
 #[allow(clippy::unused_async_trait_impl)]
 impl DurableObject for Space {
     fn new(state: State, env: Env) -> Self {
+        let raw = state._inner();
+        let storage: JsValue = raw.storage().map_or(JsValue::UNDEFINED, Into::into);
+        let transaction_sync = js_sys::Reflect::get(&storage, &JsValue::from_str("transactionSync"))
+            .ok()
+            .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+            .unwrap_or_else(|| js_sys::Function::new_no_args("throw new Error('no transactionSync')"));
+        let state = State::from(raw);
         let db = Sql(state.storage().sql());
         let retention_ms =
             env.var("RETENTION_MS").ok().and_then(|v| v.to_string().parse().ok()).unwrap_or(space::RETENTION_MS);
@@ -106,7 +118,7 @@ impl DurableObject for Space {
             .ok()
             .and_then(|v| v.to_string().parse().ok())
             .unwrap_or(api::protocol::MIN_CLIENT_PROTOCOL);
-        Space { state, env, db, created, texts, retention_ms, min_client_protocol }
+        Space { state, env, db, storage, transaction_sync, created, texts, retention_ms, min_client_protocol }
     }
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
@@ -171,7 +183,9 @@ impl DurableObject for Space {
                 if !self.created.get() {
                     return Response::ok(""); // no comments to reassign
                 }
-                let change = space::reassign_author(&self.db, &r.space, &r.from, &r.to, now_ms())
+                let now = now_ms();
+                let change = self
+                    .atomic(move |db| space::reassign_author(db, &r.space, &r.from, &r.to, now))
                     .map_err(worker::Error::RustError)?;
                 if let Some(c) = &change {
                     self.broadcast(&ServerMsg::Change { change: c }.json());
@@ -182,8 +196,9 @@ impl DurableObject for Space {
                 let m: Merge = req.json().await?;
                 self.create()?;
                 let now = now_ms();
-                let changes =
-                    space::merge(&self.db, &m.owner, &m.from, &m.rows, now).map_err(worker::Error::RustError)?;
+                let changes = self
+                    .atomic(move |db| space::merge(db, &m.owner, &m.from, &m.rows, now))
+                    .map_err(worker::Error::RustError)?;
                 for c in &changes {
                     self.broadcast(&ServerMsg::Change { change: c }.json());
                 }
@@ -278,10 +293,37 @@ impl Space {
     /// Create the schema before the first write.
     fn create(&self) -> Result<()> {
         if !self.created.get() {
-            space::init(&self.db).map_err(worker::Error::RustError)?;
+            self.atomic(space::init).map_err(worker::Error::RustError)?;
             self.created.set(true);
         }
         Ok(())
+    }
+
+    /// Run `f`'s writes as one transaction (`ctx.storage.transactionSync`): if it fails, they are all undone (a
+    /// Durable Object otherwise keeps whatever was written before an error).
+    fn atomic<T: 'static, E: From<String> + 'static>(
+        &self,
+        f: impl FnOnce(&Sql) -> std::result::Result<T, E> + 'static,
+    ) -> std::result::Result<T, E> {
+        let out: Rc<RefCell<Option<std::result::Result<T, E>>>> = Rc::new(RefCell::new(None));
+        let (slot, db) = (out.clone(), self.db.clone());
+        let run = Closure::once(move || -> std::result::Result<(), JsValue> {
+            let r = f(&db);
+            let failed = r.is_err();
+            *slot.borrow_mut() = Some(r);
+            // Throwing is what makes transactionSync roll back.
+            if failed {
+                Err(JsValue::from_str("rolled back"))
+            } else {
+                Ok(())
+            }
+        });
+        let called = self.transaction_sync.call1(&self.storage, run.as_ref().unchecked_ref());
+        let result = out.borrow_mut().take();
+        match result {
+            Some(r) => r,
+            None => Err(E::from(format!("transaction: {called:?}"))),
+        }
     }
 
     /// Send every change after `after`; returns the last seq sent (or `after`).
@@ -310,19 +352,21 @@ impl Space {
         }
         self.create()?;
         let now = now_ms();
-        match space::apply_by(&self.db, &socket.space, &socket.owner, op, now) {
+        let (space_id, author, op2) = (socket.space.clone(), socket.owner.clone(), op.clone());
+        match self.atomic(move |db| space::apply_by(db, &space_id, &author, &op2, now)) {
             Ok(applied) => {
                 if !applied.duplicate {
                     self.broadcast(&ServerMsg::Change { change: &applied.change }.json());
                     // A little pruning per op keeps up without long-running work.
-                    if let Err(e) = space::prune(&self.db, now.saturating_sub(self.retention_ms), space::PRUNE_BATCH) {
+                    let before = now.saturating_sub(self.retention_ms);
+                    if let Err(e) = self.atomic(move |db| space::prune(db, before, space::PRUNE_BATCH)) {
                         worker::console_error!("prune: {e}");
                     }
                 }
                 ws.send_with_str(ServerMsg::Ack { op_id: &op.op_id, seq: applied.change.seq }.json())
             }
             Err(ApplyError::Op(e)) => reject(e.code(), e.to_string()),
-            Err(ApplyError::Refused(code)) => reject(code, "only its author can change a comment".into()),
+            Err(ApplyError::Refused(code)) => reject(code, space::refused_message(code).into()),
             // Not the op's fault (storage failed): a reject would make the client drop it for good, so close instead;
             // the client reconnects and re-sends it (ops are idempotent).
             Err(ApplyError::Internal(e)) => {
@@ -341,7 +385,9 @@ impl Space {
             return Ok(());
         }
         self.create()?;
-        let changed = space::put_history(&self.db, &socket.owner, &entries).map_err(worker::Error::RustError)?;
+        let owner = socket.owner.clone();
+        let changed =
+            self.atomic(move |db| space::put_history(db, &owner, &entries)).map_err(worker::Error::RustError)?;
         if changed.is_empty() {
             return Ok(());
         }
@@ -418,6 +464,7 @@ fn has_schema(db: &Sql) -> std::result::Result<bool, String> {
 }
 
 /// `space::Db` over Durable Object SQL storage.
+#[derive(Clone)]
 struct Sql(SqlStorage);
 
 fn bind(params: &[Value]) -> Vec<SqlStorageValue> {

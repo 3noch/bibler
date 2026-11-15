@@ -280,6 +280,7 @@ version = "0.0.0"
 dependencies = [
  "api",
  "getrandom 0.4.3",
+ "js-sys",
  "ops",
  "serde",
  "serde_json",

@@ -92,7 +92,7 @@ risks; at least make `cloudflare-assets` fail when a limited text in `texts.json
 cases are now in `test/pages.mjs`. `make cloudflare-assets` runs `scripts/check-limited-routes.mjs`, which fails if a
 limited text lacks its `run_worker_first` line. Not tried on the real edge (QA) yet.
 
-### - [ ] S3 (Medium) No rollback on Durable Objects: a storage failure mid-op diverges the space
+### - [x] S3 (Medium) No rollback on Durable Objects: a storage failure mid-op diverges the space
 
 `crates/cloudflare/src/object.rs:301` (`op`), `crates/space/src/lib.rs:245-249`.
 
@@ -110,6 +110,13 @@ Fix: run each op inside the storage's synchronous transaction (`ctx.storage.tran
 doesn't wrap it, so call it through `js-sys`), which does roll back. Independently, bound a change's size: split
 `tag_delete` so taggings are tombstoned implicitly by the tag's deletion (readers already hide taggings of deleted
 tags), or reject ops whose change would exceed a limit before writing.
+
+**Done:** every Durable Object write (ops, pruning, schema, merge, reassign, history) runs in `transactionSync`
+(`Space::atomic`, called through `js-sys`). Checked under `wrangler dev` by failing an op after all its writes (on a
+copy): nothing remained. `space::apply_by` refuses a change over `MAX_CHANGE_BYTES` (900 KB, about 2,600 taggings
+in one `tag_delete`) as `too_large` before writing; tested in `tests/retention.rs`. **Still open:** deleting such a
+tag is now refused rather than possible; making `tag_delete` not list every tagging would lift that (a fixtures and
+ops change).
 
 ### - [ ] S4 (Medium) Client timestamps are trusted
 
