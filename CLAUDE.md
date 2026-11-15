@@ -247,7 +247,9 @@ Rust: `crates/normalize/src/lib.rs`).
   reject them); schema version is in a `meta` table. `apply` does every check before its first write; tested by
   asserting `total_changes()` is unchanged after each rejected fixture op. Durable Objects also run every write in
   `transactionSync` (`Space::atomic`, 2026-11-14: a write failing partway used to stay). A change over
-  `space::MAX_CHANGE_BYTES` (900 KB, ~2,600 taggings in one `tag_delete`) is refused `too_large` before writing.
+  `space::MAX_CHANGE_BYTES` (900 KB, ~2,600 taggings in one `tag_delete`) is refused `too_large` before writing;
+  so the client deletes a tag with more than 1,000 live taggings as erases of at most 1,000 (per text and book) then
+  `tag_delete`, one undo step (`deleteTagIntents`, 2026-11-15).
   Server-side checks outside the fixtures (2026-11-14, from REVIEW.md): op `now` clamped to [server time - 1 year,
   server time] (`api::check::clamp_time`); 5,000 live tags per owner (`too_many_tags`); 100 groups created per owner,
   1,000 members per group; a `reassign` change can't be reverted (both twins).

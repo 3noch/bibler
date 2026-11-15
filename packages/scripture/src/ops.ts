@@ -472,3 +472,36 @@ export class MemRows implements RowSource {
     return this.changes.get(opId);
   }
 }
+
+/** Live taggings a single op may delete: each becomes a row of its change, and the server refuses a change over
+ *  `space::MAX_CHANGE_BYTES` (900 KB, about 2,600 taggings). */
+export const MAX_TAGGINGS_PER_OP = 1000;
+
+/**
+ * The ops that delete tag `id`, as one undo step: just `tag_delete`, or for a tag with more than
+ * `MAX_TAGGINGS_PER_OP` live taggings, first erases of at most that many each (within one text and book, since an
+ * erase can't cross books), so no change is too large to store. Undoing the step restores everything, in reverse.
+ */
+export function deleteTagIntents(src: RowSource, id: string, now: number, perOp = MAX_TAGGINGS_PER_OP): OpIntent[] {
+  const taggings = src.liveTaggingsOfTag(id);
+  const done: OpIntent = { kind: "tag_delete", id, now };
+  if (taggings.length <= perOp) return [done];
+  const groups = new Map<string, TaggingRow[]>();
+  for (const t of taggings) {
+    const k = `${t.text_id}\u0000${Math.floor(t.start / 2 ** 24)}`; // text and book (bookIdOf)
+    const g = groups.get(k);
+    if (g) g.push(t);
+    else groups.set(k, [t]);
+  }
+  const out: OpIntent[] = [];
+  for (const g of groups.values()) {
+    g.sort((a, b) => a.start - b.start);
+    for (let i = 0; i < g.length; i += perOp) {
+      const chunk = g.slice(i, i + perOp);
+      // A tag's taggings are disjoint, so this range covers exactly these: each is deleted whole, nothing split.
+      out.push({ kind: "erase", tag: id, text_id: chunk[0]!.text_id, start: chunk[0]!.start, end: chunk.at(-1)!.end, split_id: null, now });
+    }
+  }
+  out.push(done);
+  return out;
+}

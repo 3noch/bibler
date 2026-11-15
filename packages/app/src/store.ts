@@ -19,7 +19,7 @@
 // sync server inside the browser (same protocol, same canonical `effect`) and owns the confirmed state, so BASE_KEY
 // is not written. Data then lives only in this browser.
 import { batch, createMemo, createSignal } from "solid-js";
-import { mergeHistory, resolveTagging, sameEntry, SyncState, type Build, type Change, type HistoryEntry, type ClientMsg, type CommentRow, type ServerMsg, type Interval, type Op, type OpIntent, type Snapshot, type TagRow, type TaggingRow, type TextIndex } from "@bible-tags/scripture";
+import { deleteTagIntents, mergeHistory, resolveTagging, sameEntry, SyncState, type Build, type Change, type HistoryEntry, type ClientMsg, type CommentRow, type ServerMsg, type Interval, type Op, type OpIntent, type Snapshot, type TagRow, type TaggingRow, type TextIndex } from "@bible-tags/scripture";
 import { textId } from "./text.ts";
 import { connectLocal, loadLocalDb } from "./localServer.ts";
 import { ulid } from "./ulid.ts";
@@ -706,7 +706,7 @@ export async function openTagStore(textIndex: (id: string) => Promise<TextIndex 
     },
     updateTag: (id: string, patch: { name?: string; color?: string }) =>
       submit([{ kind: "tag_update", id, name: patch.name ?? null, color: patch.color ?? null, now: Date.now() }]),
-    deleteTag: (id: string) => submit([{ kind: "tag_delete", id, now: Date.now() }]),
+    deleteTag: (id: string) => submit(deleteTagIntents(sync().view, id, Date.now())),
     /** Palette tag ids, in order (at most MAX_PALETTE). */
     paletteIds: () => view().pal?.tags ?? [],
     setPalette: (tags: string[]) => submit([{ kind: "palette_set", tags, now: Date.now() }]),

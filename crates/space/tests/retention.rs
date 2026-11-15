@@ -138,6 +138,16 @@ fn a_change_too_large_to_store_is_refused_before_anything_is_written() {
     assert_eq!(db.total_changes(), before, "nothing written");
     let live: i64 = db.query_row("SELECT COUNT(*) FROM taggings WHERE deleted_at IS NULL", [], |r| r.get(0)).unwrap();
     assert_eq!(live, i64::from(n));
+    // What the client does instead (`deleteTagIntents`): erases of 1,000 taggings (MAX_TAGGINGS_PER_OP) fit.
+    let first = 2u32 << 24 | 1 << 16 | 1 << 8;
+    for k in 0..3 {
+        let (start, end) = (first + k * 2000, first + (k + 1) * 2000 - 1);
+        let erase = op(serde_json::json!({"op_id": format!("e{k}"), "kind": "erase", "tag": "T1", "text_id": "kjv",
+            "start": start, "end": end, "split_id": null, "now": 3}));
+        let applied = apply(&db, "me", &erase, 3).unwrap();
+        assert_eq!(applied.change.rows.len(), 1000);
+    }
+    apply(&db, "me", &delete, 3).unwrap();
 }
 
 #[test]

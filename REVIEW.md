@@ -118,6 +118,11 @@ in one `tag_delete`) as `too_large` before writing; tested in `tests/retention.r
 tag is now refused rather than possible; making `tag_delete` not list every tagging would lift that (a fixtures and
 ops change).
 
+**Then (2026-11-15):** the `too_large` refusal no longer stops deleting a big tag: the client deletes a tag with more
+than 1,000 live taggings as erases of at most 1,000 each (within one text and book) followed by `tag_delete`, all one
+undo step (`deleteTagIntents` in `ops.ts`; tested in TS with 2,600 taggings, delete then undo, and in `space` that
+1,000-tagging erases fit under the cap).
+
 ### - [x] S4 (Medium) Client timestamps are trusted
 
 `crates/api/src/check.rs:158` (`check_op` never looks at `now`); used throughout `crates/ops`.

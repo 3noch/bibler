@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { effect, MemRows, OpError, resolveTagging, rowEquals, rowKey, type Change, type Op, type Row, type RowChange, type TaggingRow } from "../src/ops.ts";
+import { deleteTagIntents, effect, MemRows, OpError, resolveTagging, rowEquals, rowKey, type Change, type Op, type Row, type RowChange, type TaggingRow } from "../src/ops.ts";
 
 interface Case {
   name: string;
@@ -146,3 +146,31 @@ test("rowEquals compares every key of both rows, like Rust's ==", () => {
   assert.equal(rowEquals(null, undefined), true);
   assert.equal(rowEquals(c, null), false);
 });
+
+test("deleteTagIntents: a big tag is deleted in erases of at most perOp taggings, then tag_delete; undo restores it", () => {
+  const rows = new MemRows([{ table: "tag", id: "T", name: "T", color: "#123456", created_at: 0, updated_at: 0, deleted_at: null }]);
+  const book = (b: number, i: number) => b * 2 ** 24 + (1 << 16) + (1 << 8) + i * 2; // two words apart: never abut
+  let n = 0;
+  for (const b of [2, 3]) for (let i = 0; i < 1300; i++) {
+    const start = book(b, i);
+    rows.put({ table: "tagging", id: `g${n++}`, tag: "T", text_id: "kjv", start, end: start + 1, created_at: 0, deleted_at: null, merged_into: null });
+  }
+  const before = rows.allRows().map((r) => JSON.stringify(r)).sort();
+  const intents = deleteTagIntentsFor(rows);
+  assert.deepEqual(intents.map((i) => i.kind), ["erase", "erase", "erase", "erase", "tag_delete"], "2 books x 2 chunks");
+  const ops = intents.map((i, k) => ({ op_id: `d${k}`, ...i }) as Op);
+  for (const op of ops) {
+    const c = { ...effect(rows, op), seq: 0 };
+    assert.ok(c.rows.filter((r) => r.after.table === "tagging").length <= 1000);
+    rows.applyChange(c);
+  }
+  assert.equal(rows.liveTaggingsOfTag("T").length, 0);
+  assert.notEqual(rows.tag("T")!.deleted_at, null);
+  for (const op of [...ops].reverse()) rows.applyChange({ ...effect(rows, { op_id: `u-${op.op_id}`, kind: "revert", target: op.op_id, now: 9 }), seq: 0 });
+  assert.deepEqual(rows.allRows().map((r) => JSON.stringify(r)).sort(), before);
+  assert.deepEqual(deleteTagIntents(new MemRows(), "T", 5), [{ kind: "tag_delete", id: "T", now: 5 }], "a small tag: one op");
+});
+
+function deleteTagIntentsFor(rows: MemRows) {
+  return deleteTagIntents(rows, "T", 5);
+}
