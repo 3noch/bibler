@@ -499,3 +499,28 @@ test("sync: a client ahead of a space restored from an older backup is reset to 
   server.connect(c).flush();
   converged(server, c);
 });
+
+test("sync: a replay is applied in one go at ready (no rebuild or notice per change), and reads stay current", () => {
+  const server = new FakeServer();
+  const writer = client();
+  const w = server.connect(writer);
+  w.flush();
+  writer.submit([createTag("T", "Grace")]);
+  for (let i = 0; i < 300; i++) writer.submit([paint("T", 1000 + i * 10, 1001 + i * 10, `g${i}`)]);
+  w.flush();
+
+  const reader = client();
+  reader.submit([createTag("R", "Mine")]); // a pending op of its own, so each change would mean a rebuild
+  let notified = 0;
+  reader.onChange(() => notified++);
+  const r = server.connect(reader);
+  r.stepUp(); // hello
+  notified = 0;
+  while (r.down.length > 1) r.stepDown(); // every change, not yet `ready`
+  assert.equal(notified, 0, "nobody is told of each replayed change");
+  assert.equal(reader.view.taggings.size, 300, "but reading the view mid-replay sees them");
+  r.flush(); // ready; its own op goes up and comes back
+  assert.ok(notified <= 3, `${notified} notices`);
+  assert.deepEqual(dump(reader.view), dump(server.rows));
+  assert.equal(reader.pending.length, 0);
+});

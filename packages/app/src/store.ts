@@ -517,7 +517,7 @@ export async function openTagStore(textIndex: (id: string) => Promise<TextIndex 
   const tagById = createMemo(() => new Map(tags().map((t) => [t.id, t])));
   const byTag = createMemo(() => {
     const m = new Map<string, TaggingRow[]>();
-    for (const t of taggings()) m.set(t.tag, [...(m.get(t.tag) ?? []), t]);
+    for (const t of taggings()) { const l = m.get(t.tag); if (l) l.push(t); else m.set(t.tag, [t]); }
     for (const list of m.values()) list.sort((a, b) => a.start - b.start);
     return m;
   });
@@ -534,7 +534,7 @@ export async function openTagStore(textIndex: (id: string) => Promise<TextIndex 
       } catch {
         continue; // on a deleted tagging: hidden until that deletion is undone
       }
-      m.set(on, [...(m.get(on) ?? []), c]);
+      { const l = m.get(on); if (l) l.push(c); else m.set(on, [c]); }
     }
     for (const list of m.values()) list.sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
     return m;

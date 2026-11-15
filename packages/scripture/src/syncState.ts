@@ -72,8 +72,10 @@ export class SyncState {
   /** A reset took this client to a lower seq (its space went back): its base may replace a cache at a higher seq. */
   wentBack = false;
   base: MemRows;
-  view: MemRows;
-  pending: Op[] = [];
+  private _view: MemRows;
+  private _pending: Op[] = [];
+  /** Changes reached `base` during a replay but `_view`/`_pending` weren't rebuilt for them yet (see `flush`). */
+  private stale = false;
   undo: string[][] = [];
   redo: string[][] = [];
   status: Status = "offline";
@@ -103,13 +105,34 @@ export class SyncState {
       this.seq = snap.seq;
       this.lastOp = snap.lastOp ?? null;
       this.base = new MemRows(snap.rows, snap.changes);
-      this.pending = snap.pending;
+      this._pending = snap.pending;
       this.undo = snap.undo;
       this.redo = snap.redo;
       this.confirmed = snap.confirmed ?? [];
       this.confirmedSet = new Set(this.confirmed);
     }
-    this.view = this.base;
+    this._view = this.base;
+    this.rebuild();
+  }
+
+  /** The optimistic state: `base` + pending ops (rebuilt first if a replay left it behind). */
+  get view(): MemRows {
+    this.flush();
+    return this._view;
+  }
+
+  /** Ops sent or queued but not yet seen as changes. */
+  get pending(): Op[] {
+    this.flush();
+    return this._pending;
+  }
+
+  /** During a replay (before `ready`) changes only reach `base`; the view is rebuilt once, here, at `ready` or when
+   *  first read. Rebuilding per change copied every row and replayed every pending op each time: a long catch-up was
+   *  quadratic. */
+  private flush() {
+    if (!this.stale) return;
+    this.stale = false;
     this.rebuild();
   }
 
@@ -135,7 +158,8 @@ export class SyncState {
    * the current view, nothing is submitted and the error is returned.
    */
   submit(intents: OpIntent[], as: "do" | "undo" | "redo" = "do"): OpError | null {
-    const view = this.view.clone();
+    this.flush();
+    const view = this._view.clone();
     const ops: Op[] = [];
     try {
       for (const intent of intents) {
@@ -148,8 +172,8 @@ export class SyncState {
       throw e;
     }
     if (!ops.length) return null;
-    this.view = view;
-    this.pending.push(...ops);
+    this._view = view;
+    this._pending.push(...ops);
     const step = ops.map((o) => o.op_id);
     if (as === "do") {
       this.undo = [...this.undo, step].slice(-MAX_UNDO);
@@ -174,8 +198,9 @@ export class SyncState {
   /** The changes the next undo (or redo) would revert, to say what it does (`describeChanges`: an undo step's
    *  changes are the action; a redo step's are its reverts, read with `inverse`). */
   stepChanges(which: "undo" | "redo"): Change[] {
+    this.flush();
     const step = (which === "undo" ? this.undo : this.redo).at(-1) ?? [];
-    return step.map((id) => this.view.changes.get(id)).filter((c): c is Change => !!c);
+    return step.map((id) => this._view.changes.get(id)).filter((c): c is Change => !!c);
   }
 
   undoStep(): OpError | null {
@@ -202,14 +227,16 @@ export class SyncState {
 
   /** A socket opened: say hello. Pending ops are sent once the replay is done (`ready`). */
   connected(send: (m: ClientMsg) => void) {
+    this.flush();
     this.send = send;
     this.status = "syncing";
-    this.helloPending = new Set(this.pending.map((o) => o.op_id));
+    this.helloPending = new Set(this._pending.map((o) => o.op_id));
     send({ type: "hello", after: this.seq, last_op: this.lastOp, pending: [...this.helloPending], history: true, protocol: PROTOCOL });
     this.changed();
   }
 
   disconnected() {
+    this.flush(); // a replay cut short
     this.send = null;
     this.status = "offline";
     this.changed();
@@ -226,22 +253,28 @@ export class SyncState {
         this.seq = c.seq;
         this.lastOp = c.op_id;
         this.confirm(c.op_id);
-        this.pending = this.pending.filter((op) => op.op_id !== c.op_id);
+        this._pending = this._pending.filter((op) => op.op_id !== c.op_id);
+        if (this.status === "syncing") {
+          this.stale = true; // replaying: rebuilt once at `ready`, and nobody is told of each change
+          return true;
+        }
         this.rebuild();
         this.changed();
         return true;
       }
       case "ready":
+        this.flush();
         this.status = "synced";
-        if (this.send) for (const op of this.pending) this.send({ type: "op", op });
+        if (this.send) for (const op of this._pending) this.send({ type: "op", op });
         this.changed();
         return true;
       case "ack":
+        this.flush();
         // Normally the change itself confirms the op. An ack at or below our seq is an op applied long ago whose
         // change we never saw (it was pruned and we got a reset): it is already in the base.
-        if (msg.seq <= this.seq && this.pending.some((o) => o.op_id === msg.op_id)) {
+        if (msg.seq <= this.seq && this._pending.some((o) => o.op_id === msg.op_id)) {
           this.confirm(msg.op_id);
-          this.pending = this.pending.filter((o) => o.op_id !== msg.op_id);
+          this._pending = this._pending.filter((o) => o.op_id !== msg.op_id);
           this.rebuild();
           this.changed();
         }
@@ -256,15 +289,16 @@ export class SyncState {
       case "outdated":
         return true; // the socket's owner reads them (the served client version; reading history)
       case "reset": {
+        this.flush();
         this.base = new MemRows(msg.rows, msg.changes);
         if (msg.seq < this.seq) this.wentBack = true;
         this.seq = msg.seq;
         this.lastOp = msg.last_op ?? null;
         for (const c of msg.changes) this.confirm(c.op_id);
         for (const id of msg.applied ?? []) this.confirm(id);
-        for (const o of this.pending) if (!this.helloPending.has(o.op_id) && !this.confirmedSet.has(o.op_id)) this.unsure.add(o.op_id);
+        for (const o of this._pending) if (!this.helloPending.has(o.op_id) && !this.confirmedSet.has(o.op_id)) this.unsure.add(o.op_id);
         // Undo can only revert changes we hold (or ops still pending, whose changes we'll see).
-        const revertible = new Set([...msg.changes.map((c) => c.op_id), ...this.pending.filter((o) => !this.confirmedSet.has(o.op_id)).map((o) => o.op_id)]);
+        const revertible = new Set([...msg.changes.map((c) => c.op_id), ...this._pending.filter((o) => !this.confirmedSet.has(o.op_id)).map((o) => o.op_id)]);
         const keep = (steps: string[][]) => steps.filter((s) => s.every((id) => revertible.has(id)));
         this.undo = keep(this.undo);
         this.redo = keep(this.redo);
@@ -281,12 +315,13 @@ export class SyncState {
 
   /** Take ops queued elsewhere (another tab's outbox); ones already pending or confirmed are ignored. */
   adopt(ops: Op[]) {
-    const known = new Set(this.pending.map((o) => o.op_id));
+    this.flush();
+    const known = new Set(this._pending.map((o) => o.op_id));
     const fresh = ops.filter((o) => !known.has(o.op_id) && !this.confirmedSet.has(o.op_id));
     if (!fresh.length) return;
-    this.pending.push(...fresh);
+    this._pending.push(...fresh);
     this.rebuild();
-    if (this.send && this.status === "synced") for (const op of fresh) if (this.pending.includes(op)) this.send({ type: "op", op });
+    if (this.send && this.status === "synced") for (const op of fresh) if (this._pending.includes(op)) this.send({ type: "op", op });
     this.changed();
   }
 
@@ -306,9 +341,13 @@ export class SyncState {
 
   /** view = base + pending, dropping pending ops that no longer apply. */
   private rebuild() {
+    if (!this._pending.length) {
+      this._view = this.base; // nothing optimistic: no copy (submit copies before changing it)
+      return;
+    }
     const view = this.base.clone();
     const kept: Op[] = [];
-    for (const op of this.pending) {
+    for (const op of this._pending) {
       if (this.confirmedSet.has(op.op_id)) continue; // already in base (confirmed via another tab or a replay)
       try {
         view.applyChange(effect(view, op));
@@ -324,14 +363,15 @@ export class SyncState {
         this.notice(`An edit could not be applied after syncing (${e.code}) and was dropped`);
       }
     }
-    this.pending = kept;
-    this.view = view;
+    this._pending = kept;
+    this._view = view;
   }
 
   private drop(opId: string, msg: string) {
-    if (!this.pending.some((op) => op.op_id === opId)) return;
+    this.flush();
+    if (!this._pending.some((op) => op.op_id === opId)) return;
     this.unsure.delete(opId);
-    this.pending = this.pending.filter((op) => op.op_id !== opId);
+    this._pending = this._pending.filter((op) => op.op_id !== opId);
     this.dropped.add(opId);
     this.forget(opId);
     this.rebuild();
@@ -347,8 +387,9 @@ export class SyncState {
   }
 
   snapshot(): Snapshot {
+    this.flush();
     const needed = new Set([...this.undo.flat(), ...this.redo.flat()]);
-    for (const op of this.pending) if (op.kind === "revert") needed.add(op.target);
+    for (const op of this._pending) if (op.kind === "revert") needed.add(op.target);
     const recent = [...this.base.changes.values()].sort((a, b) => b.seq - a.seq);
     return {
       owner: this.owner,
@@ -356,7 +397,7 @@ export class SyncState {
       lastOp: this.lastOp,
       rows: this.base.allRows(),
       changes: recent.filter((c, i) => i < KEEP_CHANGES || needed.has(c.op_id)),
-      pending: this.pending,
+      pending: this._pending,
       undo: this.undo,
       redo: this.redo,
       confirmed: this.confirmed,

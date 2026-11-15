@@ -265,7 +265,7 @@ per-owner rate limit applies.
 
 **Done:** both servers keep the last four parsed book files (`parsed_book`, `texts::book`), so a page no longer re-reads and re-parses its book or the manifest. **Not done:** requiring a session on the route (a first visit can read a page before its session exists); worth doing together with rate limits.
 
-### - [ ] P3 (Medium) The client rebuilds its whole state for every change
+### - [x] P3 (Medium) The client rebuilds its whole state for every change
 
 `packages/scripture/src/syncState.ts:308` (`rebuild`), `:137` (`submit`), `packages/scripture/src/ops.ts:415`, `:463`.
 
@@ -280,6 +280,12 @@ per-owner rate limit applies.
   the array instead. Each rendered chapter (up to 9) also walks every visible tagging on every change.
 
 None of this hurts at hundreds of taggings; it will at tens of thousands, and tombstones never go away (Q3).
+
+**Done:** during a replay (before `ready`) a change only reaches `base`; the view is rebuilt once, at `ready` or when
+first read (`view` and `pending` are getters that bring it up to date), and nobody is notified per change. With no
+pending ops the view is the base itself, with no copy. The four copy-per-push loops now push. Tested (mutation-checked):
+300 replayed changes notify nobody until `ready`, and reading `view` mid-replay sees them. **Not done:** a per-tag
+index in `MemRows` (the scan per paint is as costly as the copy `submit` already makes; both want copy-on-write rows).
 
 ### - [ ] P4 (Medium) The whole base is rewritten to localStorage after every edit
 

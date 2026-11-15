@@ -716,7 +716,7 @@ function Chapter(props: {
       if (!overlaps(iv, [t.start, t.end])) continue;
       const first = index.slotOf(Math.max(t.start, iv[0]));
       const last = index.slotOf(Math.min(t.end, iv[1]) - 1);
-      for (let s = first; s <= last; s++) m.set(s, [...(m.get(s) ?? []), t]);
+      for (let s = first; s <= last; s++) { const l = m.get(s); if (l) l.push(t); else m.set(s, [t]); }
     }
     return m;
   });

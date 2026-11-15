@@ -250,7 +250,7 @@ function toBookText(j: BookJson, index: TextIndex): BookText {
   for (const o of j.joined) flags[index.pos(o) - firstPos]! |= JOINED;
   const group = <V>(entries: [number, V][]) => {
     const m = new Map<number, V[]>();
-    for (const [k, v] of entries) m.set(k, [...(m.get(k) ?? []), v]);
+    for (const [k, v] of entries) { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); }
     return m;
   };
   return {
