@@ -311,7 +311,11 @@ Rust: `crates/normalize/src/lib.rs`).
   client confirms `applied` silently, rebases the rest, drops undo steps it can't revert, and treats an `ack` at or
   below its seq as confirmation. Ops it holds but didn't list (adopted after the hello, or past the 1000 cap) that
   no longer apply are kept, unshown, until the server acks (a duplicate) or rejects them, instead of being dropped
-  with a false notice. **A space restored from an older backup** (2026-10-17, from a review): `hello.last_op` names
+  with a false notice. **Collection** (2026-11-15, REVIEW.md Q3): rows keep `changed_seq` (schema v3); pruning deletes deleted rows whose
+  last change it just pruned and that nothing refers to (comment -> tagging, `merged_into`, tagging -> tag), cascading;
+  pruned change rows go after `space::OP_ID_KEEP_MS` (a year; the last always stays). `ready.pruned_through` lets the
+  client drop the same rows (`collect` in syncState.ts, tombstone seqs in the snapshot's `dead`). Both servers call
+  `space::upkeep` after each op. Schema versions are integers, one `space::migrate` step each. **A space restored from an older backup** (2026-10-17, from a review): `hello.last_op` names
   the client's change at `after`; if the space has no change there or a different one, the client gets a `reset`
   too (`space::needs_reset`, both servers), keeping its unsent ops; such a tab may overwrite a device cache at a
   higher seq (`SyncState.wentBack`). Changes the client had seen confirmed that the restored space lacks are lost. **A replay
@@ -319,9 +323,11 @@ Rust: `crates/normalize/src/lib.rs`).
   in one event) is also a `reset`, on both servers; the client loses its undo steps then, as after any reset. Tested: `crates/space/tests/retention.rs` (mutation-checked, 6/6), server
   `a_client_behind_the_retention_window_gets_a_reset`, Cloudflare `test/retention.mjs` (second wrangler run with
   `RETENTION_MS:0`), TS sync tests (mutation-checked, 4/4).
-- **Shared edge logic** (`crates/api`, no I/O): sync protocol messages, `check_op`/`Texts`, session cookies,
-  Google OAuth helpers, accounts schema + SQL + the sign-in rule (`accounts::sign_in`). Both servers use it; keep
-  server-specific code to I/O only.
+- **Shared edge logic** (`crates/api`, no I/O): sync protocol messages, the socket's decisions (`api::sync`: frames,
+  `catch_up` = reset/replay + `ready`, `admit` = checks before an op, `answer`), `check_op`/`Texts`, session cookies,
+  Google OAuth helpers, accounts schema + SQL + the sessions and sign-in flows over `AccountsDb` (`api::accounts`:
+  `open_session`, `sign_in_with` + a `Spaces` trait for merge/reassign, `logout`). Both servers use it; keep
+  server-specific code to I/O only (2026-11-15, REVIEW.md Q2). Errors are `space::Error` (`Constraint`/`Storage`).
 : `hello{after, pending}` -> replayed changes (or a `reset`) -> `ready{seq, build, client}` ->
   live changes; `op` -> `ack`/`reject{code}`; the change itself is the confirmation; `ping` -> `pong{client}`; `history{entries}` both ways (reading history; only if `hello.history`). Clients ignore message types they don't know, so a server may add one; a change old clients can't live
   with raises `api::protocol::MIN_CLIENT_PROTOCOL` (now 0; the client sends `hello.protocol` = `PROTOCOL` in

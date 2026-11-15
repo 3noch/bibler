@@ -381,7 +381,7 @@ Close the socket on error (as `op` does), and give the client a deadline for `re
 replaces a socket that goes 20 s without a message before `ready` (`READY_QUIET_MS`; each message resets it, so a
 long replay is fine); browser-checked against a proxy whose socket never speaks: replaced at 20 s.
 
-### - [ ] Q2 The two servers duplicate their flows
+### - [x] Q2 The two servers duplicate their flows
 
 `crates/server/src/auth.rs` and `crates/cloudflare/src/lib.rs` each implement the callback, `sign_in`,
 `carry_groups`, `session`, `logout`; `sync.rs` and `object.rs` each implement hello/reset/replay/op/history.
@@ -389,7 +389,19 @@ long replay is fine); browser-checked against a proxy whose socket never speaks:
 socket state machine are the parts where a drift would be a security bug, so they are worth lifting into `api` the
 same way, with the servers supplying only I/O.
 
-### - [ ] Q3 Tombstones and pruned changes are never collected
+**Done:** `api::sync` holds the socket's decisions: reading a frame before and after `ready` (`first`, `next`: frame
+size, protocol version, hello's pending cap), answering a hello (`catch_up`: reset or replay, then `ready`, in one read
+transaction on the server and one event in the Durable Object), the checks before an op (`admit`: role, text,
+clamped time) and what its result tells the client (`answer`: ack, reject, or close on a storage error). The
+`api::accounts` flows hold sessions and signing in over `AccountsDb` (`session_owner`, `open_session`, `logout`,
+`sign_in_with` with a small `Spaces` trait for merging and reassigning), so the store lost its eight session and
+identity methods and the Worker its D1 helpers. What's left in each server is I/O: sockets, the hub or broadcast,
+fetches to Durable Objects, cookies and redirects. A side effect: the self-hosted server's replay is now one read
+transaction (it read page by page before, and recovered when pruning landed in between), and a gap in its live
+stream closes the socket instead of refilling it (the client replays on reconnecting). Tested by the existing server
+and Cloudflare suites, plus `api/tests/accounts.rs` (sessions, linking, merging with groups, the race in Q5).
+
+### - [x] Q3 Tombstones and pruned changes are never collected
 
 `crates/space/src/lib.rs:376` (`reset` sends every row, deleted ones included), `:314`.
 
@@ -397,6 +409,18 @@ Every merge and erase leaves a tombstone, kept forever and sent in every `reset`
 Pruned changes keep their rows too. A long-lived space only grows. Once a tombstone is older than the retention
 window nothing can revert it; those can be deleted (keeping merged ones that live comments still point through), and
 `reset` can skip them.
+
+**Done:** every tag, tagging and comment row records the seq of the change that last wrote it (`changed_seq`, schema
+v3; existing rows get theirs from the changes not yet pruned). When `prune` blanks a range of changes it deletes the
+deleted rows last written in that range that nothing refers to (a comment on a tagging, a tagging merged into it, a
+tagging of a tag), then what deleting those frees. So a merged tombstone stays while a comment is reached through it,
+and a hidden comment keeps its erased tagging. Pruned change rows (kept so a re-sent op is a duplicate) are deleted
+after a year (`OP_ID_KEEP_MS`), always keeping the last one, which holds the seq; an op re-sent after that is applied
+again. `ready` now says `pruned_through`, and the client drops rows by the same rule (`collect` in `syncState.ts`; it
+tracks each tombstone's last seq, persisted in the snapshot, and guesses the reset's or snapshot's seq when it
+doesn't know, which only delays dropping a row). Both servers call `space::upkeep` after each op. Tested:
+`space/tests/collect.rs` (9) and TS `collect` + sync tests; mutation-checked on a copy (Rust 6/6, TS 5/6; the
+survivor is equivalent: a live row's stale seq is harmless because `collect` also checks `deleted_at`).
 
 ### - [x] Q4 `same_origin` ignores the scheme and trusts `Host`
 
@@ -410,11 +434,16 @@ match. Also consider rejecting a missing `Origin` on the WebSocket upgrade (brow
 when `--public-url` is set, else the host as before. A missing `Origin` is still accepted: browsers always send it,
 so refusing it would only stop non-browser clients.
 
-### - [ ] Q5 Errors are strings
+### - [x] Q5 Errors are strings
 
 `Result<_, String>` runs through `space`, `api::groups` and the store, so callers can't tell a constraint failure
 from an I/O error (e.g. two concurrent first sign-ins of one identity surface as "internal"). A small error enum in
 `space` would let the servers answer precisely.
+
+**Done:** `space::Error` (`Constraint` or `Storage`) is the error of the `Db` trait, every `space` function,
+`AccountsDb`, `api::groups`, `api::accounts` and the self-hosted store; rusqlite errors are classified by code,
+Durable Object and D1 errors by message. The concurrent first sign-in now works: the second insert of the identity
+breaks its key, and `sign_in_with` decides once more and finds the first's account (tested by injecting the race).
 
 ### - [~] Q6 Small things
 
@@ -433,9 +462,8 @@ from an I/O error (e.g. two concurrent first sign-ins of one identity surface as
 
 **Partly done:** `role_of` reuses `membership`; an unparseable groups body is `400 bad_request`; `ServerMsg::json`
 `expect`s (documented as unreachable); the client closes the socket on a frame it can't parse; tag and group names
-refuse control characters (Unicode Cc) in both languages, with four new fixture cases. **Not done:** the schema
-version as an integer (works as is), history events waking every socket in a space, bidi characters (Cf, which also
-covers legitimate joiners in some scripts).
+refuse control characters (Unicode Cc) in both languages, with four new fixture cases. The schema version is now an integer with one migration per version (`space::migrate`). **Not done:** history events
+waking every socket in a space, bidi characters (Cf, which also covers legitimate joiners in some scripts).
 
 ---
 
