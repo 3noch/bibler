@@ -287,7 +287,7 @@ pending ops the view is the base itself, with no copy. The four copy-per-push lo
 300 replayed changes notify nobody until `ready`, and reading `view` mid-replay sees them. **Not done:** a per-tag
 index in `MemRows` (the scan per paint is as costly as the copy `submit` already makes; both want copy-on-write rows).
 
-### - [ ] P4 (Medium) The whole base is rewritten to localStorage after every edit
+### - [~] P4 (Medium) The whole base is rewritten to localStorage after every edit
 
 `packages/app/src/store.ts:238` (`saveNow`); `packages/app/src/localServer.ts` does the same per op.
 
@@ -296,6 +296,12 @@ localStorage holds about 5 MB per origin for all spaces together. A heavy user h
 locally" notice) and pays a growing pause per edit before that. Move the base cache to IndexedDB with one record per
 row (write only what a change touched); keep localStorage for the small keys. Already noted for the local-only build
 in `packages/app/CLAUDE.md`; it applies to the synced build too.
+
+**Partly done:** the base is written only when its seq (or its last op, at the same seq) changes, decided from a small
+side key `<base key>:seq` instead of parsing the stored base; an edit alone now writes only the outbox and undo.
+Browser-checked on a throwaway server: an offline paint wrote only `outbox` and `undo`, and synced after a reload.
+**Still open:** IndexedDB, for the 5 MB limit. That's a bigger change: the save on `pagehide` must stay
+synchronous, which IndexedDB isn't.
 
 ### - [ ] P5 (Low) `taggings_near` scans a tag's taggings up to the paint
 

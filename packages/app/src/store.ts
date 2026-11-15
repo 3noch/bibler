@@ -239,21 +239,29 @@ export async function openTagStore(textIndex: (id: string) => Promise<TextIndex 
     if (signedOut) return;
     const { sync, owner, keyOf } = o;
     try {
-      const snap = sync.snapshot();
-      const stored = LOCAL_ONLY ? undefined : read<Base>(localStorage, keyOf(BASE_KEY));
-      // (Never to a lower seq, unless the space went back: see SyncState.wentBack.)
-      if (!LOCAL_ONLY && (!stored || stored.owner !== owner || stored.seq <= snap.seq || sync.wentBack)) {
-        const { owner: o, seq, lastOp, rows, changes, confirmed } = snap;
-        localStorage.setItem(keyOf(BASE_KEY), JSON.stringify({ owner: o, seq, lastOp, rows, changes, confirmed } satisfies Base));
-        sync.wentBack = false;
+      // The base changes only when the seq does, so it is written only then (it is every row: rewriting it after
+      // each edit cost more the more one had tagged). Its seq is kept beside it (`<owner> <seq> <last op>`), so deciding
+      // needn't parse it. Never to a lower seq than another tab wrote, unless the space went back
+      // (SyncState.wentBack).
+      if (!LOCAL_ONLY) {
+        const seqKey = `${keyOf(BASE_KEY)}:seq`;
+        const [storedOwner, storedSeq, storedOp] = (localStorage.getItem(seqKey) ?? "").split(" ");
+        const at = Number(storedSeq);
+        // (Same seq, other op: a reset to a space restored from a backup.)
+        if (storedOwner !== owner || at < sync.seq || (at === sync.seq && storedOp !== (sync.lastOp ?? "")) || sync.wentBack) {
+          const { owner: o, seq, lastOp, rows, changes, confirmed } = sync.snapshot();
+          localStorage.setItem(keyOf(BASE_KEY), JSON.stringify({ owner: o, seq, lastOp, rows, changes, confirmed } satisfies Base));
+          localStorage.setItem(seqKey, `${owner} ${seq} ${lastOp ?? ""}`);
+          sync.wentBack = false;
+        }
       }
       const theirs = read<Outbox>(localStorage, keyOf(OUTBOX_KEY));
       const ops = theirs?.owner === owner ? [...theirs.ops] : [];
       const ids = new Set(ops.map((o) => o.op_id));
-      for (const op of snap.pending) if (!ids.has(op.op_id)) ops.push(op);
+      for (const op of sync.pending) if (!ids.has(op.op_id)) ops.push(op);
       const live = ops.filter((o) => !sync.isConfirmed(o.op_id) && !sync.dropped.has(o.op_id));
       localStorage.setItem(keyOf(OUTBOX_KEY), JSON.stringify({ owner, ops: live } satisfies Outbox));
-      sessionStorage.setItem(keyOf(UNDO_KEY), JSON.stringify({ owner, undo: snap.undo, redo: snap.redo } satisfies Undo));
+      sessionStorage.setItem(keyOf(UNDO_KEY), JSON.stringify({ owner, undo: sync.undo, redo: sync.redo } satisfies Undo));
     } catch {
       notify("Could not save locally (storage full or blocked); changes still sync while online.");
     }
