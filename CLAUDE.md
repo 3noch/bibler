@@ -33,7 +33,8 @@ local-first. No WASM (decided: duplicate small algorithms in TS and Rust, keep t
   If Rust rebuilds get slow, move to crane. Uses `<nixpkgs>` (26.11, rustc 1.98); pin it before real deploys.
   Verified 2026-10-10 on macOS only; Linux (deploy target) not yet built.
 - Server (`crates/server`, binary `bible-tags-server`): axum; `/api/*`, `/text/*`
-  (text-build output), SPA fallback to `index.html` (not under `/assets`, where it would be cached as immutable); compression (br/gzip); `Cache-Control` immutable for
+  (text-build output; only an allowlist of exact paths built at startup, so a limited text's book files can't be
+  reached by another spelling of the path: REVIEW.md S1), SPA fallback to `index.html` (not under `/assets`, where it would be cached as immutable); compression (br/gzip); `Cache-Control` immutable for
   content-hashed files (`/assets/*`, `name.<16hex>.ext`), `no-cache` otherwise. TLS is in-process rustls (ring
   provider, so no cmake/aws-lc) via `--tls-cert/--tls-key`; SIGHUP reloads the cert; `--http-redirect ADDR` adds a
   plain-HTTP 308-to-HTTPS listener. No ACME client yet (renew externally + SIGHUP).
@@ -241,8 +242,13 @@ Rust: `crates/normalize/src/lib.rs`).
   member's row -> `id_exists`) so groups can later share a space. Schema + `apply`/`changes_since`/`import` live in
   `crates/space` over a tiny synchronous `Db` trait (positional `?` params; rusqlite impl behind the `rusqlite`
   feature), so the self-hosted server and the Durable Object run the same SQL. No PRAGMAs in the shared schema (DOs
-  reject them); schema version is in a `meta` table. `apply` does every check before its first write (DOs have no
-  rollback); tested by asserting `total_changes()` is unchanged after each rejected fixture op.
+  reject them); schema version is in a `meta` table. `apply` does every check before its first write; tested by
+  asserting `total_changes()` is unchanged after each rejected fixture op. Durable Objects also run every write in
+  `transactionSync` (`Space::atomic`, 2026-11-14: a write failing partway used to stay). A change over
+  `space::MAX_CHANGE_BYTES` (900 KB, ~2,600 taggings in one `tag_delete`) is refused `too_large` before writing.
+  Server-side checks outside the fixtures (2026-11-14, from REVIEW.md): op `now` clamped to [server time - 1 year,
+  server time] (`api::check::clamp_time`); 5,000 live tags per owner (`too_many_tags`); 100 groups created per owner,
+  1,000 members per group; a `reassign` change can't be reverted (both twins).
 - **Server** (`crates/server`): `--data DIR` = `accounts.sqlite` (owners, sessions; D1 on Cloudflare) +
   `spaces/<id>.sqlite` (created by a space's first write; reading a space with no file reads an empty in-memory one,
   so visitors who only read leave nothing on disk). One writer thread holds every write connection (<= 256 open, then reopened), per-space read
@@ -328,8 +334,10 @@ Rust: `crates/normalize/src/lib.rs`).
   rule on `/api/*` per IP once production has its domain, as blocked requests then don't reach the Worker; Workers'
   rate-limit binding per owner for sockets, ops and anonymous sessions). Lag -> `error` + reconnect.
 - **Sessions**: `POST /api/session` returns `{owner, account, providers}`, creating an anonymous owner + HttpOnly
-  SameSite=Lax cookie (Secure under TLS; only sha256(token) stored) if needed. Same-origin `Origin` required on
-  session/sync/logout.
+  SameSite=Lax cookie (Secure under TLS or an https `--public-url`; only sha256(token) stored) if needed. Same-origin
+  `Origin` required on session/sync/logout (the exact origin on Cloudflare and with `--public-url`). Sessions end 400
+  days after last use (`api::accounts::SESSION_MAX_AGE_MS`; `created_at` = last renewed): each `POST /api/session`
+  renews one over 30 days old and re-sends its cookie; new sessions delete up to 100 expired ones (2026-11-14).
 - **Sign in with Google** (`api::google` + `crates/server/src/auth.rs`, done 2026-10-11): authorization code + PKCE, state + verifier
   + return hash in a 10-minute `bt_oauth` cookie (Path=/api/auth); `id_token` read from the token endpoint response
   (no signature check needed, per OIDC; iss/aud/exp/email_verified checked); HTTP via `ureq` (rustls + ring, no
