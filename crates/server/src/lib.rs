@@ -97,7 +97,23 @@ pub fn router(cfg: &Config) -> Result<Router, String> {
             (StatusCode::NOT_FOUND, "no client bundle configured (in dev, open the Vite server: make dev)")
         }),
     };
-    Ok(app.layer(middleware::from_fn(cache_control)).layer(CompressionLayer::new()).layer(TraceLayer::new_for_http()))
+    let csp = api::content_security_policy(!cfg.secure_cookies);
+    Ok(app
+        .layer(middleware::from_fn(cache_control))
+        .layer(middleware::from_fn(move |req, next| security_headers(csp, req, next)))
+        .layer(CompressionLayer::new())
+        .layer(TraceLayer::new_for_http()))
+}
+
+/// `api::SECURITY_HEADERS` and the Content-Security-Policy on every response.
+async fn security_headers(csp: &'static str, req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(csp));
+    for (name, value) in api::SECURITY_HEADERS {
+        h.entry(*name).or_insert(HeaderValue::from_static(value));
+    }
+    res
 }
 
 /// Import `old` into a temporary directory, then move it into place (a failed import leaves nothing behind).

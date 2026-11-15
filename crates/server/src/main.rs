@@ -61,7 +61,8 @@ fn parse_args() -> Result<Args, String> {
     }
     let text_dir = text_dir.ok_or("--text DIR is required (text-build output, e.g. build/text)")?;
     let data = data.ok_or("--data DIR is required (SQLite databases; created if missing)")?;
-    let secure_cookies = tls.is_some();
+    // Behind a proxy that terminates TLS, `--public-url https://...` says the browser is on HTTPS all the same.
+    let secure_cookies = tls.is_some() || public_url.as_deref().is_some_and(|u| u.starts_with("https://"));
     Ok(Args {
         addr,
         cfg: Config {

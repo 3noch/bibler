@@ -144,9 +144,12 @@ pub enum ServerMsg<'a> {
 }
 
 impl ServerMsg<'_> {
+    /// # Panics
+    /// Never: these types always serialize (no maps with non-string keys, no failing `Serialize` impls). An empty
+    /// string instead would reach clients as a frame they can't parse.
     #[must_use]
     pub fn json(&self) -> String {
-        serde_json::to_string(self).unwrap_or_default()
+        serde_json::to_string(self).expect("server messages serialize")
     }
 }
 

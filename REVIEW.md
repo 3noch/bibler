@@ -159,7 +159,7 @@ anonymous visitors, consider not creating the owner until the first write (or un
 
 **Done:** sessions expire 400 days after last use (`SESSION_MAX_AGE_MS`); `POST /api/session` (every app start) renews one over 30 days old and re-sends its cookie; each new session deletes up to 100 expired ones (index on `created_at`). Imported pre-spaces sessions count as renewed. Tested: `sessions_expire_unless_used_and_use_renews_them`. **Still open:** sign out everywhere, and not creating anonymous owners before they write.
 
-### - [ ] S7 (Low) No limits on what a space or owner can store
+### - [~] S7 (Low) No limits on what a space or owner can store
 
 `crates/space`, `crates/api/src/groups.rs:206`.
 
@@ -168,7 +168,9 @@ group. Rate limits are already on your list; quotas are the other half (a slow c
 Object or D1). Suggest generous caps checked in `apply_by` / `handle` (e.g. 5,000 tags, 200,000 live taggings,
 100 groups created per owner).
 
-### - [ ] S8 (Low) Merge chains make one op cost up to 10,000 queries
+**Partly done:** 5,000 live tags per owner (`space::MAX_TAGS`, refused as `too_many_tags`), 100 groups created per owner (`too_many_groups`), 1,000 members per group (`group_full`); tested. **Not done:** a cap on taggings or comments (counting them on every paint costs more than the paint; rate limits are the better tool there).
+
+### - [x] S8 (Low) Merge chains make one op cost up to 10,000 queries
 
 `crates/ops/src/lib.rs:262` (`resolve_tagging`, `MAX_CHAIN`).
 
@@ -176,7 +178,9 @@ A chain grows by one each time a survivor is itself merged into an older tagging
 (S4). After building a long chain, every `comment_create` on its first link walks it one SQL query per step. Bounded
 `now` (S4) plus a much lower `MAX_CHAIN` (a real user never gets near 100), or the quota in S7, closes it.
 
-### - [ ] S9 (Low) Reverting a `reassign` change desynchronizes the log and the table
+**Done:** `MAX_CHAIN` is 1,000 in both languages, and S4 bounds the times a chain could be built from.
+
+### - [x] S9 (Low) Reverting a `reassign` change desynchronizes the log and the table
 
 `crates/space/src/lib.rs:525` (`write_row` for comments), `:427` (`reassign_author`).
 
@@ -184,6 +188,8 @@ A `reassign-…` change is revertible like any other (its op id passes `valid_id
 author went back, but `write_row`'s `ON CONFLICT` clause doesn't update `author_id`, so the table and the change log
 disagree. Only the account itself can do it, and only to its own comments. Simplest: refuse `revert` when the
 target's kind is `reassign`.
+
+**Done:** refused as `conflict` in both languages; tested in `tests/reassign.rs`.
 
 ### - [x] S10 (Low) Group administration isn't transactional
 
@@ -196,7 +202,7 @@ decide what deleting a group means (already on your "Not yet" list).
 
 **Done:** demotion and removal are single conditional statements, checked afterwards (tested: two admins, one may step down, then the other may not). **Still open:** what deleting a group means.
 
-### - [ ] S11 (Low) Missing response headers
+### - [x] S11 (Low) Missing response headers
 
 `crates/cloudflare/_headers`, `crates/server/src/lib.rs:121`.
 
@@ -205,7 +211,9 @@ has no injection sinks today, so this is defense in depth for an app that shows 
 tag names). A strict policy is cheap here: everything is same-origin (`default-src 'self'; style-src 'self'
 'unsafe-inline'; connect-src 'self' wss:; frame-ancestors 'none'`).
 
-### - [ ] S12 (Low) Self-hosted server behind a proxy, and missing timeouts
+**Done:** both servers send `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` and a CSP (`api::SECURITY_HEADERS`, `content_security_policy`; `_headers` for Cloudflare's assets). Browser-checked on both (wrangler dev): no violations, sync connects, the service worker installs.
+
+### - [~] S12 (Low) Self-hosted server behind a proxy, and missing timeouts
 
 - `crates/server/src/main.rs:64`: cookies are `Secure` only with `--tls-cert`. Behind a TLS-terminating proxy they
   are not, and the OAuth callback is built with `http://` unless `--public-url` is set. Derive both from
@@ -216,13 +224,17 @@ tag names). A strict policy is cheap here: everything is same-origin (`default-s
   thread.
 - No per-request timeout on the HTTP listener (slow-request connections are free to hold).
 
-### - [ ] S13 (Low) Internal URLs built without encoding
+**Partly done:** `--public-url https://…` now makes cookies `Secure`; a socket must say hello within 15 s (checked: closed after 15 s); the server pings every 30 s and closes a socket silent for 90 s; the token exchange has a 15 s timeout. **Not done:** a per-request timeout on the HTTP listener.
+
+### - [x] S13 (Low) Internal URLs built without encoding
 
 `crates/cloudflare/src/lib.rs:267`, `:308`.
 
 `format!("https://space/kick?owner={who}&space={space}")` puts a URL path segment into a query string. It is safe
 today only because `who` must already be a member id (hex). Encode it (`api::google::enc`) so the safety doesn't
 depend on a check elsewhere.
+
+**Done:** the kick, export and reassign URLs encode their values.
 
 ### - [ ] S14 (Low) Build pipeline pins
 
@@ -303,7 +315,7 @@ Browser-checked on a throwaway server: an offline paint wrote only `outbox` and 
 **Still open:** IndexedDB, for the 5 MB limit. That's a bigger change: the save on `pagehide` must stay
 synchronous, which IndexedDB isn't.
 
-### - [ ] P5 (Low) `taggings_near` scans a tag's taggings up to the paint
+### - [x] P5 (Low) `taggings_near` scans a tag's taggings up to the paint
 
 `crates/space/src/lib.rs:682`.
 
@@ -312,7 +324,9 @@ Bible reads every earlier tagging of that tag. Because a tag's taggings are disj
 before `start` and reaches it: query `start_ord BETWEEN ?start AND ?end` and union the single row
 `start_ord < ?start ORDER BY start_ord DESC LIMIT 1` (kept if its end reaches `start`).
 
-### - [ ] P6 (Low) Self-hosted store thrashes past 256 spaces, and opens connections freely
+**Done:** two index ranges joined by `UNION ALL` (query plan checked: both use `taggings_live`; mutation-checked by the fixtures). The 3,000-tagging test went from 1.1 s to 0.3 s.
+
+### - [x] P6 (Low) Self-hosted store thrashes past 256 spaces, and opens connections freely
 
 `crates/server/src/store.rs:140`, `:236-263`.
 
@@ -325,6 +339,8 @@ before `start` and reaches it: query `start_ord BETWEEN ?start AND ?end` and uni
 - One writer thread serves every space and the accounts database, so a long merge blocks all writes. Fine at
   self-hosted scale; worth knowing.
 
+**Done:** the writer evicts the least recently used connection; empty-space readers are pooled; accounts keep up to 16 pooled readers. The single writer thread is unchanged.
+
 ### - [ ] P7 (Low) The accounts schema runs on every isolate start
 
 `crates/cloudflare/src/lib.rs:85`.
@@ -332,12 +348,14 @@ before `start` and reaches it: query `start_ord BETWEEN ?start AND ?end` and uni
 Each new Worker isolate sends the whole `CREATE … IF NOT EXISTS` batch to D1 before its first request. Move the
 schema to wrangler D1 migrations run at deploy.
 
-### - [ ] P8 (Low) Sign-in merge is quadratic and unbounded
+### - [x] P8 (Low) Sign-in merge is quadratic and unbounded
 
 `crates/space/src/lib.rs:809` (a linear search of all rows per comment), `crates/cloudflare/src/lib.rs:276`.
 
 On Cloudflare the anonymous space's export travels as one JSON body and is applied as thousands of statements in one
 Durable Object request. Index the taggings by id once; consider chunking the merge (it is already idempotent).
+
+**Done:** taggings are indexed by id once, and on Cloudflare the merge runs in one transaction (S3). Not chunked.
 
 ---
 
@@ -368,13 +386,17 @@ Pruned changes keep their rows too. A long-lived space only grows. Once a tombst
 window nothing can revert it; those can be deleted (keeping merged ones that live comments still point through), and
 `reset` can skip them.
 
-### - [ ] Q4 `same_origin` ignores the scheme and trusts `Host`
+### - [x] Q4 `same_origin` ignores the scheme and trusts `Host`
 
 `crates/api/src/session.rs:44`.
 
 It accepts any scheme (`http://host` passes on an HTTPS site) and, on the self-hosted server, compares with the
 `Host` header, which a proxy may rewrite. Compare with `--public-url` when it is set, and require the scheme to
 match. Also consider rejecting a missing `Origin` on the WebSocket upgrade (browsers always send it).
+
+**Done:** Cloudflare compares the whole origin with the request's (`exact_origin`); the self-hosted server does
+when `--public-url` is set, else the host as before. A missing `Origin` is still accepted: browsers always send it,
+so refusing it would only stop non-browser clients.
 
 ### - [ ] Q5 Errors are strings
 

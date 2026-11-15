@@ -143,3 +143,14 @@ fn signing_in_moves_an_anonymous_owners_memberships_to_the_account() {
     assert_eq!([role(&both, "cat"), role(&only_cat, "cat"), role(&cats, "cat")], [None, None, None]);
     assert_eq!(run(api::groups::spaces_of(&db, "cat")).unwrap(), Vec::<String>::new());
 }
+
+#[test]
+fn caps_and_bad_bodies() {
+    let db = db();
+    for i in 0..api::groups::MAX_GROUPS_CREATED {
+        assert_eq!(call(&db, "cat", "POST", "/groups", &json!({"name": format!("g{i}")})).status, 200);
+    }
+    assert_eq!(call(&db, "cat", "POST", "/groups", &json!({"name": "one more"})).body["error"], "too_many_groups");
+    let r = run(handle(&db, "ann", "POST", "/groups", "{not json", 1)).unwrap();
+    assert_eq!((r.status, r.body["error"].as_str()), (400, Some("bad_request")));
+}

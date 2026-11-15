@@ -52,3 +52,28 @@ fn comments_move_to_the_account_and_stay_editable() {
     assert!(matches!(edit("anon", 1), Err(ApplyError::Refused("not_author"))));
     assert!(edit("acct", 2).is_ok(), "the account may edit it now");
 }
+
+#[test]
+fn a_reassign_change_cannot_be_reverted() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    space::init(&db).unwrap();
+    let op = |v: serde_json::Value| -> ops::Op { serde_json::from_value(v).unwrap() };
+    let tag = op(
+        serde_json::json!({"op_id": "o1", "kind": "tag_create", "id": "T", "name": "Grace", "color": "#123456", "now": 1}),
+    );
+    space::apply_by(&db, "g", "anon", &tag, 1).unwrap();
+    let paint = op(
+        serde_json::json!({"op_id": "o2", "kind": "paint", "tag": "T", "text_id": "t", "start": 1, "end": 2, "new_id": "x", "now": 1}),
+    );
+    space::apply_by(&db, "g", "anon", &paint, 1).unwrap();
+    let comment = op(
+        serde_json::json!({"op_id": "o3", "kind": "comment_create", "id": "c", "tagging": "x", "body": "hi", "now": 1}),
+    );
+    space::apply_by(&db, "g", "anon", &comment, 1).unwrap();
+    let change = space::reassign_author(&db, "g", "anon", "acct", 2).unwrap().unwrap();
+    let revert = op(serde_json::json!({"op_id": "o4", "kind": "revert", "target": change.op_id, "now": 3}));
+    assert!(matches!(
+        space::apply_by(&db, "g", "acct", &revert, 3),
+        Err(space::ApplyError::Op(ops::OpError::Conflict))
+    ));
+}

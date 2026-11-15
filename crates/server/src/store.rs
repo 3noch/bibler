@@ -132,23 +132,36 @@ pub fn valid_space(id: &str) -> bool {
 /// Write connections, owned by the writer thread.
 struct Writer {
     accounts: Connection,
-    spaces: HashMap<String, Connection>,
+    /// Open space connections and when each was last used (`uses`), for evicting the least recently used.
+    spaces: HashMap<String, (Connection, u64)>,
+    uses: u64,
 }
 
 /// Open connections kept per kind (each is a few file handles plus page cache).
 const MAX_OPEN_SPACES: usize = 256;
 const MAX_POOLED_READERS: usize = 4;
+/// The accounts database is read by every request (its session), so it keeps more.
+const MAX_POOLED_ACCOUNT_READERS: usize = 16;
+/// The pool key of in-memory empty spaces (read for spaces with no file yet; no space id contains a space).
+const EMPTY: &str = " empty";
 
 impl Writer {
     fn space(&mut self, dir: &Path, id: &str) -> Result<&Connection, String> {
-        if !self.spaces.contains_key(id) {
+        self.uses += 1;
+        if let Some(entry) = self.spaces.get_mut(id) {
+            entry.1 = self.uses;
+        } else {
             if self.spaces.len() >= MAX_OPEN_SPACES {
-                self.spaces.clear(); // crude, but correct: connections reopen on demand
+                // The least recently used goes (it reopens on demand), rather than every connection at once.
+                let oldest = self.spaces.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| k.clone());
+                if let Some(k) = oldest {
+                    self.spaces.remove(&k);
+                }
             }
             let conn = open_space(dir, id)?;
-            self.spaces.insert(id.to_string(), conn);
+            self.spaces.insert(id.to_string(), (conn, self.uses));
         }
-        Ok(&self.spaces[id])
+        Ok(&self.spaces[id].0)
     }
 }
 
@@ -187,7 +200,7 @@ impl SqliteStore {
         for statement in sql::schema_statements() {
             accounts.execute_batch(statement).map_err(|e| format!("accounts schema: {e}"))?;
         }
-        let mut w = Writer { accounts, spaces: HashMap::new() };
+        let mut w = Writer { accounts, spaces: HashMap::new(), uses: 0 };
         let (tx, rx) = mpsc::channel::<Job>();
         let thread = std::thread::Builder::new()
             .name("sqlite-writer".into())
@@ -239,29 +252,29 @@ impl SqliteStore {
 
     /// Run `f` on a read connection to `key` (a space id, or "" for accounts).
     fn read<T>(&self, key: &str, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+        // Nothing written to this space yet: read an empty one without creating its file (every new visitor's
+        // hello reads one; only the first write creates it, on the writer thread). Empty in-memory databases are
+        // pooled like any other, since each one needs the whole schema made.
+        let key = if !key.is_empty() && !space_path(&self.dir, key)?.exists() { EMPTY } else { key };
         let pooled = self.readers.lock().map_err(|_| "reader lock poisoned")?.get_mut(key).and_then(Vec::pop);
         let conn = match pooled {
             Some(c) => c,
             None if key.is_empty() => connect(&self.dir.join("accounts.sqlite"))?,
-            None => {
-                let path = space_path(&self.dir, key)?;
-                if !path.exists() {
-                    // Nothing written yet: read an empty space without creating its file (every new visitor's
-                    // hello reads one; only the first write creates it, on the writer thread). Not pooled.
-                    let empty = Connection::open_in_memory().map_err(|e| e.to_string())?;
-                    space::init(&empty)?;
-                    return f(&empty);
-                }
-                connect(&path)?
+            None if key == EMPTY => {
+                let empty = Connection::open_in_memory().map_err(|e| e.to_string())?;
+                space::init(&empty)?;
+                empty
             }
+            None => connect(&space_path(&self.dir, key)?)?,
         };
         let out = f(&conn);
         if let Ok(mut pool) = self.readers.lock() {
             if pool.len() >= MAX_OPEN_SPACES {
                 pool.clear();
             }
+            let keep = if key.is_empty() { MAX_POOLED_ACCOUNT_READERS } else { MAX_POOLED_READERS };
             let list = pool.entry(key.to_string()).or_default();
-            if list.len() < MAX_POOLED_READERS {
+            if list.len() < keep {
                 list.push(conn);
             }
         }

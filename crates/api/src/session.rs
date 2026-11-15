@@ -39,11 +39,19 @@ pub fn cookie<'a>(headers: impl IntoIterator<Item = &'a str>, name: &str) -> Opt
     })
 }
 
-/// Browsers always send `Origin` on cross-site requests and WebSocket handshakes; it must name this host.
+/// Browsers always send `Origin` on cross-site requests and WebSocket handshakes; it must name this host. (Host
+/// only, any scheme: use [`exact_origin`] when the whole origin is known.)
 #[must_use]
 pub fn same_origin(origin: Option<&str>, host: &str) -> bool {
     let Some(origin) = origin else { return true };
     origin.split_once("://").is_some_and(|(_, rest)| rest == host)
+}
+
+/// As [`same_origin`], when this site's whole origin (`https://host[:port]`) is known: the scheme must match too, so
+/// a page on `http://` can't act for the `https://` site.
+#[must_use]
+pub fn exact_origin(origin: Option<&str>, expected: &str) -> bool {
+    origin.is_none_or(|o| o == expected.trim_end_matches('/'))
 }
 
 /// The session cookie for `token` (a year; renewed by signing in again).
@@ -77,5 +85,9 @@ mod tests {
         assert!(same_origin(None, "h"));
         assert!(same_origin(Some("https://h:1"), "h:1"));
         assert!(!same_origin(Some("https://evil"), "h"));
+        assert!(exact_origin(None, "https://h"));
+        assert!(exact_origin(Some("https://h"), "https://h/"));
+        assert!(!exact_origin(Some("http://h"), "https://h"), "scheme");
+        assert!(!exact_origin(Some("https://h:8443"), "https://h"));
     }
 }

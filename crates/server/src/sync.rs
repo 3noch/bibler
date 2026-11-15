@@ -45,9 +45,13 @@ pub(crate) fn session_token(headers: &HeaderMap) -> Option<String> {
     api::session::cookie(headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()), api::session::COOKIE)
 }
 
-/// Browsers always send `Origin` on cross-site requests and WebSocket handshakes; it must name this host.
-pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
+/// Browsers always send `Origin` on cross-site requests and WebSocket handshakes; it must name this site: exactly
+/// `--public-url` if given (scheme included), else this request's `Host`.
+pub(crate) fn same_origin(st: &AppState, headers: &HeaderMap) -> bool {
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    if let Some(public) = &st.public_url {
+        return api::session::exact_origin(origin, public);
+    }
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default();
     api::session::same_origin(origin, host)
 }
@@ -81,7 +85,7 @@ fn session_json(st: &AppState, owner: &str, account: Option<&Identity>) -> Json<
 /// `POST /api/session`: the current owner and its account (`null` while anonymous), creating an anonymous owner
 /// (and its cookie) if needed. `providers` lists the configured sign-in methods.
 pub async fn session(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if !same_origin(&headers) {
+    if !same_origin(&st, &headers) {
         return (StatusCode::FORBIDDEN, "cross-origin").into_response();
     }
     if let Some(owner) = owner_of(&st, &headers).await {
@@ -131,7 +135,7 @@ pub async fn sync(
     Query(q): Query<SyncQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if !same_origin(&headers) {
+    if !same_origin(&st, &headers) {
         return (StatusCode::FORBIDDEN, "cross-origin").into_response();
     }
     let Some(owner) = owner_of(&st, &headers).await else {
@@ -149,6 +153,12 @@ pub async fn sync(
     }
     ws.max_message_size(MAX_FRAME).on_upgrade(move |socket| run_socket(socket, st, owner, space))
 }
+
+/// How long a new socket may take to say hello.
+const HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// How often an idle socket is pinged, and how long one may stay silent (pongs count) before it is closed.
+const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
 type Tx = futures_util::stream::SplitSink<WebSocket, Message>;
 type Rx = futures_util::stream::SplitStream<WebSocket>;
@@ -309,9 +319,9 @@ async fn run_socket(socket: WebSocket, st: Arc<AppState>, owner: String, space: 
             return;
         }
     };
-    let Some(Hello { after: mut last, last_op, mut pending, history: wants_history }) =
-        hello(&st, &mut rx, &mut tx).await
-    else {
+    // A socket that never says hello is not held open.
+    let said = tokio::time::timeout(HELLO_TIMEOUT, hello(&st, &mut rx, &mut tx)).await;
+    let Ok(Some(Hello { after: mut last, last_op, mut pending, history: wants_history })) = said else {
         return;
     };
     pending.truncate(MAX_HELLO_PENDING);
@@ -335,16 +345,28 @@ async fn run_socket(socket: WebSocket, st: Arc<AppState>, owner: String, space: 
         return;
     }
     let Some(account) = send_history(&st, &space, &owner, wants_history, &mut tx).await else { return };
+    // Pings find connections that went away without closing (a phone that lost its network): browsers answer them
+    // by themselves, and a socket that has said nothing for IDLE_TIMEOUT is closed.
+    let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    let mut heard = tokio::time::Instant::now();
     loop {
         tokio::select! {
-            msg = rx.next() => match msg {
-                Some(Ok(Message::Text(t))) => {
-                    if !handle_op(&st, &space, &owner, role, account, &mut tx, &t).await {
-                        return;
-                    }
+            _ = pings.tick() => {
+                if heard.elapsed() > IDLE_TIMEOUT || tx.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    return;
                 }
-                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {}
-                _ => return,
+            }
+            msg = rx.next() => {
+                heard = tokio::time::Instant::now();
+                match msg {
+                    Some(Ok(Message::Text(t))) => {
+                        if !handle_op(&st, &space, &owner, role, account, &mut tx, &t).await {
+                            return;
+                        }
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {}
+                    _ => return,
+                }
             },
             event = live.recv() => match event {
                 Ok(Event::Kick(who)) => {

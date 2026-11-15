@@ -139,3 +139,18 @@ fn a_change_too_large_to_store_is_refused_before_anything_is_written() {
     let live: i64 = db.query_row("SELECT COUNT(*) FROM taggings WHERE deleted_at IS NULL", [], |r| r.get(0)).unwrap();
     assert_eq!(live, i64::from(n));
 }
+
+#[test]
+fn an_owner_has_at_most_max_tags_live_tags() {
+    let db = open();
+    let n = u32::try_from(space::MAX_TAGS).unwrap();
+    apply(&db, "me", &tag(1), 1).unwrap();
+    // The rest written directly: through `apply` each would check its name against every tag so far.
+    for i in 2..=n {
+        db.execute("INSERT INTO tags (id, owner_id, name, color, created_at, updated_at) VALUES (?1, 'me', ?1, '#123456', 1, 1)", [format!("T{i}")]).unwrap();
+    }
+    assert!(matches!(apply(&db, "me", &tag(n + 1), 1), Err(ApplyError::Refused("too_many_tags"))));
+    let delete = op(serde_json::json!({"op_id": "d", "kind": "tag_delete", "id": "T1", "now": 2}));
+    apply(&db, "me", &delete, 2).unwrap();
+    assert!(apply(&db, "me", &tag(n + 1), 3).is_ok(), "deleting one makes room");
+}

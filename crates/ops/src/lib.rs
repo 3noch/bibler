@@ -20,8 +20,9 @@ use std::collections::{BTreeMap, HashSet};
 pub const MAX_PALETTE: usize = 9;
 pub const MAX_TAG_NAME: usize = 100;
 pub const MAX_COMMENT: usize = 10_000;
-/// Longest `merged_into` chain followed (chains only grow by merges, so this is a corruption guard).
-const MAX_CHAIN: usize = 10_000;
+/// Longest `merged_into` chain followed. A chain grows only when a merge's survivor is itself later merged into an
+/// older tagging, so real ones are a few links long; each link is a query on the server, so this stays small.
+const MAX_CHAIN: usize = 1_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagRow {
@@ -514,6 +515,11 @@ fn tagging_rows(
 
 fn revert_rows(src: &dyn RowSource, target: &str, now: i64) -> Result<Vec<RowChange>, OpError> {
     let change = src.change(target).ok_or(OpError::UnknownOp)?;
+    if change.kind == "reassign" {
+        // The server's own change (`space::reassign_author`), never a user's step; its rows' authors aren't
+        // written by a revert, so reverting it would leave the log and the rows disagreeing.
+        return Err(OpError::Conflict);
+    }
     let mut rows = vec![];
     for rc in &change.rows {
         let (table, id) = rc.after.key();

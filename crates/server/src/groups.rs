@@ -33,7 +33,7 @@ pub async fn groups(
     headers: HeaderMap,
     body: String,
 ) -> Response {
-    if method != Method::GET && !same_origin(&headers) {
+    if method != Method::GET && !same_origin(&st, &headers) {
         return (StatusCode::FORBIDDEN, "cross-origin").into_response();
     }
     let Some(owner) = owner_of(&st, &headers).await else {

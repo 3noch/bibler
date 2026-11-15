@@ -9,7 +9,8 @@ import { normalize, NormalizeError, type Intent as NormalizeIntent, type Tagging
 export const MAX_PALETTE = 9;
 export const MAX_TAG_NAME = 100;
 export const MAX_COMMENT = 10_000;
-const MAX_CHAIN = 10_000;
+/** Longest `merged_into` chain followed (as crates/ops: real chains are a few links long). */
+const MAX_CHAIN = 1_000;
 export const PALETTE_ID = "palette";
 
 export interface TagRow {
@@ -352,6 +353,8 @@ function paletteRows(src: RowSource, tags: string[], now: number): RowChange[] {
 function revertRows(src: RowSource, target: string, now: number): RowChange[] {
   const change = src.change(target);
   if (!change) throw new OpError("unknown_op");
+  // The server's own change (crates/space reassign_author), never a user's step: as crates/ops, not revertible.
+  if ((change.kind as string) === "reassign") throw new OpError("conflict");
   const rows: RowChange[] = [];
   for (const rc of change.rows) {
     const cur = current(src, rc.after);

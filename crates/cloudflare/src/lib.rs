@@ -28,11 +28,24 @@ use worker::{event, Context, D1Database, Env, Fetch, Headers, Method, Request, R
 
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let res = route(req, &env).await;
-    res.or_else(|e| {
+    let res = route(req, &env).await.or_else(|e| {
         worker::console_error!("{e}");
         Response::error("internal error", 500)
-    })
+    })?;
+    if res.status_code() == 101 {
+        return Ok(res); // a WebSocket: its headers are the runtime's
+    }
+    let mut res = res;
+    let h = res.headers_mut();
+    // (A response passed through from the assets or a Durable Object may have immutable headers: then it keeps
+    // its own, `_headers`' for assets.)
+    let csp = ("content-security-policy", api::content_security_policy(false));
+    for (name, value) in api::SECURITY_HEADERS.iter().copied().chain([csp]) {
+        if !h.has(name).unwrap_or(true) {
+            let _ = h.set(name, value);
+        }
+    }
+    Ok(res)
 }
 
 async fn route(req: Request, env: &Env) -> Result<Response> {
@@ -63,12 +76,7 @@ fn secure(req: &Request) -> bool {
 }
 
 fn same_origin(req: &Request) -> Result<bool> {
-    let url = req.url()?;
-    let host = match url.port() {
-        Some(p) => format!("{}:{p}", url.host_str().unwrap_or_default()),
-        None => url.host_str().unwrap_or_default().to_string(),
-    };
-    Ok(session::same_origin(req.headers().get("Origin")?.as_deref(), &host))
+    Ok(session::exact_origin(req.headers().get("Origin")?.as_deref(), &origin(req)?))
 }
 
 fn cookie(req: &Request, name: &str) -> Option<String> {
@@ -278,7 +286,7 @@ async fn groups(mut req: Request, env: &Env) -> Result<Response> {
         .await
         .map_err(worker::Error::RustError)?;
     for (space, who) in &reply.kicks {
-        let url = format!("https://space/kick?owner={who}&space={space}");
+        let url = format!("https://space/kick?owner={}&space={}", google::enc(who), google::enc(space));
         let mut init = RequestInit::new();
         init.with_method(Method::Post);
         space_stub(env, space)?.fetch_with_request(Request::new_with_init(&url, &init)?).await?;
@@ -288,7 +296,8 @@ async fn groups(mut req: Request, env: &Env) -> Result<Response> {
 
 /// Copy anonymous owner `from`'s live data (its personal space) into `into`'s personal space.
 async fn merge(env: &Env, from: &str, into: &str) -> Result<usize> {
-    let mut res = space_stub(env, from)?.fetch_with_str(&format!("https://space/export?owner={from}")).await?;
+    let url = format!("https://space/export?owner={}", google::enc(from));
+    let mut res = space_stub(env, from)?.fetch_with_str(&url).await?;
     let rows: Vec<ops::Row> = res.json().await?;
     if rows.is_empty() {
         return Ok(0);
@@ -319,7 +328,8 @@ async fn carry_groups(env: &Env, from: &str, into: &str, now: i64) -> Result<()>
         }
         let mut kick = RequestInit::new();
         kick.with_method(Method::Post);
-        stub.fetch_with_request(Request::new_with_init(&format!("https://space/kick?owner={from}"), &kick)?).await?;
+        let url = format!("https://space/kick?owner={}", google::enc(from));
+        stub.fetch_with_request(Request::new_with_init(&url, &kick)?).await?;
     }
     groups::move_memberships(&accounts, from, into, now).await.map_err(worker::Error::RustError)?;
     Ok(())

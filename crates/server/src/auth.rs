@@ -82,7 +82,10 @@ pub async fn google_callback(State(st): State<Arc<AppState>>, headers: HeaderMap
     let token_url = g.token_url.clone();
     let token = blocking(move || -> Result<TokenResponse, String> {
         let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let mut res = ureq::post(&token_url).send_form(form).map_err(|e| e.to_string())?;
+        // Bounded, so a stalled provider can't hold a blocking thread.
+        let agent: ureq::Agent =
+            ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(15))).build().into();
+        let mut res = agent.post(&token_url).send_form(form).map_err(|e| e.to_string())?;
         res.body_mut().read_json::<TokenResponse>().map_err(|e| e.to_string())
     })
     .await;
@@ -192,7 +195,7 @@ async fn carry_groups(st: &Arc<AppState>, from: &str, to: &str) -> Result<(), St
 
 /// `POST /api/logout`.
 pub async fn logout(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if !same_origin(&headers) {
+    if !same_origin(&st, &headers) {
         return (StatusCode::FORBIDDEN, "cross-origin").into_response();
     }
     if let Some(t) = session_token(&headers) {

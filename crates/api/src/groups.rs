@@ -19,13 +19,18 @@
 //! DELETE /api/groups/:id/members/:owner      -> {}             (admin, or yourself = leave)
 //! POST   /api/join {token}                   -> group          (join with an invite link)
 //! ```
-//! Errors: `{error: code}` with 400 (`bad_name`, `bad_role`, `last_admin`), 403 (`forbidden`), 404 (`not_found`,
-//! `bad_invite`). A member whose role changed or who was removed is disconnected ([`Reply::kicks`]) so their next
+//! Errors: `{error: code}` with 400 (`bad_request`, `bad_name`, `bad_role`, `last_admin`, `too_many_groups`), 403
+//! (`forbidden`, `group_full`), 404 (`not_found`, `bad_invite`). A member whose role changed or who was removed is disconnected ([`Reply::kicks`]) so their next
 //! connection gets the new role (or is refused).
 
 use crate::session::random_hex;
 use serde_json::{json, Value as Json};
 use space::Value;
+
+/// Groups one owner may create.
+pub const MAX_GROUPS_CREATED: usize = 100;
+/// Members a group may have.
+pub const MAX_MEMBERS: usize = 1_000;
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS groups (
@@ -105,10 +110,7 @@ pub async fn role_of(db: &impl AccountsDb, space: &str, owner: &str) -> Result<O
     if space == owner {
         return Ok(Some(Role::Admin));
     }
-    let rows = db
-        .query("SELECT role FROM memberships WHERE space_id = ? AND owner_id = ?", vec![space.into(), owner.into()])
-        .await?;
-    Ok(rows.first().and_then(|r| Role::parse(text(&r[0]))))
+    membership(db, space, owner).await
 }
 
 /// The groups `owner` belongs to.
@@ -200,12 +202,23 @@ pub async fn handle(
     body: &str,
     now: i64,
 ) -> Result<Reply, String> {
-    let body: Json = serde_json::from_str(body).unwrap_or(Json::Null);
+    let body: Json = if body.trim().is_empty() {
+        Json::Null
+    } else {
+        match serde_json::from_str(body) {
+            Ok(b) => b,
+            Err(_) => return Ok(err(400, "bad_request")),
+        }
+    };
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     match (method, parts.as_slice()) {
         ("GET", ["groups"]) => list(db, owner).await,
         ("POST", ["groups"]) => {
             let Some(name) = group_name(&body) else { return Ok(err(400, "bad_name")) };
+            let made = db.query("SELECT 1 FROM groups WHERE created_by = ?", vec![owner.into()]).await?;
+            if made.len() >= MAX_GROUPS_CREATED {
+                return Ok(err(400, "too_many_groups"));
+            }
             let id = random_hex(16)?;
             db.exec(
                 "INSERT INTO groups (id, name, created_by, created_at) VALUES (?, ?, ?, ?)",
@@ -221,6 +234,11 @@ pub async fn handle(
             let Some(r) = rows.first() else { return Ok(err(404, "bad_invite")) };
             let (space, role) = (text(&r[0]).to_string(), Role::parse(text(&r[1])).unwrap_or(Role::Read));
             if role_of(db, &space, owner).await?.is_none() {
+                let members =
+                    db.query("SELECT 1 FROM memberships WHERE space_id = ?", vec![space.as_str().into()]).await?;
+                if members.len() >= MAX_MEMBERS {
+                    return Ok(err(403, "group_full"));
+                }
                 add_member(db, &space, owner, role, now).await?;
             }
             detail(db, &space, owner).await

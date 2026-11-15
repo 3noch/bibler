@@ -197,74 +197,13 @@ impl DurableObject for Space {
     }
 
     async fn websocket_message(&self, ws: WebSocket, message: WebSocketIncomingMessage) -> Result<()> {
-        let WebSocketIncomingMessage::String(text) = message else { return Ok(()) };
-        let Some(mut socket) = ws.deserialize_attachment::<Socket>()? else { return close(&ws, "no session") };
-        if text.len() > MAX_FRAME {
-            return close(&ws, "message too large");
+        // An error (storage, a send) must not leave the socket open and silent: the client would wait for `ready`
+        // forever. Closing makes it reconnect.
+        if let Err(e) = self.on_message(&ws, message).await {
+            worker::console_error!("socket message: {e}");
+            let _ = close(&ws, "server error; reconnect");
         }
-        match (socket.ready, serde_json::from_str::<ClientMsg>(&text)) {
-            (false, Ok(ClientMsg::Hello { protocol, .. })) if protocol < self.min_client_protocol => {
-                ws.send_with_str(ServerMsg::Outdated { client: client() }.json())?;
-                ws.close(Some(1000), Some("outdated"))
-            }
-            (false, Ok(ClientMsg::Hello { after, last_op, mut pending, history, .. })) => {
-                let mut after = after;
-                let created = self.created.get();
-                // A replay can't be done or trusted (`space::needs_reset`): send the whole state instead. An empty
-                // space has nothing at any seq.
-                let needs_reset = if created {
-                    space::needs_reset(&self.db, after, last_op.as_deref(), space::REPLAY_LIMIT)
-                        .map_err(worker::Error::RustError)?
-                } else {
-                    after > 0
-                };
-                if needs_reset {
-                    pending.truncate(MAX_HELLO_PENDING);
-                    let reset = if created {
-                        space::reset(&self.db, &socket.space, &pending).map_err(worker::Error::RustError)?
-                    } else {
-                        space::Reset { seq: 0, last_op: None, rows: vec![], applied: vec![] }
-                    };
-                    ws.send_with_str(ServerMsg::reset(&reset).json())?;
-                    after = reset.seq;
-                }
-                let seq = if created { self.replay(&ws, after)? } else { after };
-                ws.send_with_str(ServerMsg::Ready { seq, build: api::build(), client: client() }.json())?;
-                if socket.account && history {
-                    let entries = if created {
-                        space::history(&self.db, &socket.owner).map_err(worker::Error::RustError)?
-                    } else {
-                        vec![]
-                    };
-                    ws.send_with_str(ServerMsg::History { entries: &entries }.json())?;
-                }
-                socket.ready = true;
-                socket.history = history;
-                ws.serialize_attachment(socket)
-            }
-            (true, Ok(ClientMsg::Op { op })) => {
-                // A text is loaded the first time an op names it. No other event runs meanwhile, so ops are still
-                // checked and applied in the order they arrived.
-                if let ops::Intent::Paint { text_id, .. } | ops::Intent::Erase { text_id, .. } = &op.intent {
-                    if !crate::texts::loaded(text_id) {
-                        let (env, id) = (self.env.clone(), text_id.clone());
-                        let load =
-                            self.state.block_concurrency_while(async move { crate::texts::ensure(&env, &id).await });
-                        if let Err(e) = load.await {
-                            // Not the op's fault: closing (rather than rejecting) makes the client send it again.
-                            worker::console_error!("loading text {text_id}: {e}");
-                            return close(&ws, "texts unavailable; reconnect");
-                        }
-                    }
-                }
-                self.op(&ws, &socket, &op)
-            }
-            (true, Ok(ClientMsg::History { entries })) => self.history(&socket, entries),
-            // Normally the auto-response's (a ping spelled differently arrives here).
-            (_, Ok(ClientMsg::Ping)) => ws.send_with_str(ServerMsg::Pong { client: client() }.json()),
-            (false, _) => close(&ws, "expected hello"),
-            (true, _) => close(&ws, "expected an op"),
-        }
+        Ok(())
     }
 
     async fn websocket_close(&self, ws: WebSocket, code: usize, _reason: String, _clean: bool) -> Result<()> {
@@ -294,6 +233,77 @@ struct Merge {
 }
 
 impl Space {
+    async fn on_message(&self, ws: &WebSocket, message: WebSocketIncomingMessage) -> Result<()> {
+        let WebSocketIncomingMessage::String(text) = message else { return Ok(()) };
+        let Some(mut socket) = ws.deserialize_attachment::<Socket>()? else { return close(ws, "no session") };
+        if text.len() > MAX_FRAME {
+            return close(ws, "message too large");
+        }
+        match (socket.ready, serde_json::from_str::<ClientMsg>(&text)) {
+            (false, Ok(ClientMsg::Hello { protocol, .. })) if protocol < self.min_client_protocol => {
+                ws.send_with_str(ServerMsg::Outdated { client: client() }.json())?;
+                ws.close(Some(1000), Some("outdated"))
+            }
+            (false, Ok(ClientMsg::Hello { after, last_op, mut pending, history, .. })) => {
+                let mut after = after;
+                let created = self.created.get();
+                // A replay can't be done or trusted (`space::needs_reset`): send the whole state instead. An empty
+                // space has nothing at any seq.
+                let needs_reset = if created {
+                    space::needs_reset(&self.db, after, last_op.as_deref(), space::REPLAY_LIMIT)
+                        .map_err(worker::Error::RustError)?
+                } else {
+                    after > 0
+                };
+                if needs_reset {
+                    pending.truncate(MAX_HELLO_PENDING);
+                    let reset = if created {
+                        space::reset(&self.db, &socket.space, &pending).map_err(worker::Error::RustError)?
+                    } else {
+                        space::Reset { seq: 0, last_op: None, rows: vec![], applied: vec![] }
+                    };
+                    ws.send_with_str(ServerMsg::reset(&reset).json())?;
+                    after = reset.seq;
+                }
+                let seq = if created { self.replay(ws, after)? } else { after };
+                ws.send_with_str(ServerMsg::Ready { seq, build: api::build(), client: client() }.json())?;
+                if socket.account && history {
+                    let entries = if created {
+                        space::history(&self.db, &socket.owner).map_err(worker::Error::RustError)?
+                    } else {
+                        vec![]
+                    };
+                    ws.send_with_str(ServerMsg::History { entries: &entries }.json())?;
+                }
+                socket.ready = true;
+                socket.history = history;
+                ws.serialize_attachment(socket)
+            }
+            (true, Ok(ClientMsg::Op { op })) => {
+                // A text is loaded the first time an op names it. No other event runs meanwhile, so ops are still
+                // checked and applied in the order they arrived.
+                if let ops::Intent::Paint { text_id, .. } | ops::Intent::Erase { text_id, .. } = &op.intent {
+                    if !crate::texts::loaded(text_id) {
+                        let (env, id) = (self.env.clone(), text_id.clone());
+                        let load =
+                            self.state.block_concurrency_while(async move { crate::texts::ensure(&env, &id).await });
+                        if let Err(e) = load.await {
+                            // Not the op's fault: closing (rather than rejecting) makes the client send it again.
+                            worker::console_error!("loading text {text_id}: {e}");
+                            return close(ws, "texts unavailable; reconnect");
+                        }
+                    }
+                }
+                self.op(ws, &socket, &op)
+            }
+            (true, Ok(ClientMsg::History { entries })) => self.history(&socket, entries),
+            // Normally the auto-response's (a ping spelled differently arrives here).
+            (_, Ok(ClientMsg::Ping)) => ws.send_with_str(ServerMsg::Pong { client: client() }.json()),
+            (false, _) => close(ws, "expected hello"),
+            (true, _) => close(ws, "expected an op"),
+        }
+    }
+
     /// Create the schema before the first write.
     fn create(&self) -> Result<()> {
         if !self.created.get() {

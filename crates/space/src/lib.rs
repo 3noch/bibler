@@ -166,8 +166,8 @@ pub fn init(db: &impl Db) -> Result<(), String> {
 pub enum ApplyError {
     /// The op is invalid against the owner's rows (a stable code the client understands).
     Op(OpError),
-    /// Not allowed (nothing was written): `not_author` (editing someone else's comment) or `too_large` (its change
-    /// would exceed [`MAX_CHANGE_BYTES`]).
+    /// Not allowed (nothing was written): `not_author` (editing someone else's comment), `too_large` (its change
+    /// would exceed [`MAX_CHANGE_BYTES`]) or `too_many_tags` ([`MAX_TAGS`]).
     Refused(&'static str),
     /// Storage failure; the op had no effect.
     Internal(String),
@@ -191,12 +191,16 @@ pub struct Applied {
 /// anything is written, rather than failing halfway.
 pub const MAX_CHANGE_BYTES: usize = 900 * 1024;
 
+/// Live tags an owner may have (a quota: nobody needs more, and it bounds what one client can store).
+pub const MAX_TAGS: i64 = 5_000;
+
 /// The message for an [`ApplyError::Refused`] code.
 #[must_use]
 pub fn refused_message(code: &str) -> &'static str {
     match code {
         "not_author" => "only its author can change a comment",
         "too_large" => "this change is too large to save at once",
+        "too_many_tags" => "that's as many tags as one space can hold",
         _ => "not allowed",
     }
 }
@@ -229,6 +233,12 @@ pub fn apply_by(db: &impl Db, owner: &str, author: &str, op: &Op, now: i64) -> R
             parse_change(text(&row[0])?)?
         };
         return Ok(Applied { change, duplicate: true });
+    }
+    if matches!(op.intent, Intent::TagCreate { .. }) {
+        let n = db.query("SELECT COUNT(*) FROM tags WHERE owner_id = ? AND deleted_at IS NULL", &[owner.into()])?;
+        if int(&n[0][0])? >= MAX_TAGS {
+            return Err(ApplyError::Refused("too_many_tags"));
+        }
     }
     let mut change = {
         let src = Rows { db, owner, err: RefCell::new(None) };
@@ -703,11 +713,17 @@ impl<D: Db> RowSource for Rows<'_, D> {
     }
 
     fn taggings_near(&self, tag: &str, text_id: &str, start: u32, end: u32) -> Vec<TaggingRow> {
+        // Those starting in [start, end], plus the one before that reaches `start`: a tag's live taggings in a text
+        // are disjoint, so at most one that starts earlier can. Both parts are ranges of the `taggings_live` index;
+        // `start_ord <= end AND end_ord >= start` alone read every earlier tagging of the tag.
         let sql = format!(
-            "SELECT {TAGGING_COLS} FROM taggings WHERE owner_id = ? AND tag_id = ? AND text_id = ?
-             AND deleted_at IS NULL AND start_ord <= ? AND end_ord >= ?"
+            "SELECT {TAGGING_COLS} FROM taggings WHERE owner_id = ?1 AND tag_id = ?2 AND text_id = ?3
+               AND deleted_at IS NULL AND start_ord BETWEEN ?4 AND ?5
+             UNION ALL
+             SELECT * FROM (SELECT {TAGGING_COLS} FROM taggings WHERE owner_id = ?1 AND tag_id = ?2 AND text_id = ?3
+               AND deleted_at IS NULL AND start_ord < ?4 ORDER BY start_ord DESC LIMIT 1) WHERE end_ord >= ?4"
         );
-        self.list(&sql, &[self.owner.into(), tag.into(), text_id.into(), end.into(), start.into()], tagging_row)
+        self.list(&sql, &[self.owner.into(), tag.into(), text_id.into(), start.into(), end.into()], tagging_row)
     }
 
     fn live_taggings_of_tag(&self, tag: &str) -> Vec<TaggingRow> {
@@ -792,6 +808,13 @@ pub fn merge(db: &impl Db, owner: &str, from: &str, rows: &[Row], now: i64) -> R
         }
     };
     let mut tag_ids: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    let taggings: std::collections::HashMap<&str, &TaggingRow> = rows
+        .iter()
+        .filter_map(|r| match r {
+            Row::Tagging(t) => Some((t.id.as_str(), t)),
+            _ => None,
+        })
+        .collect();
     for r in rows {
         match r {
             Row::Tag(t) => {
@@ -829,10 +852,7 @@ pub fn merge(db: &impl Db, owner: &str, from: &str, rows: &[Row], now: i64) -> R
             Row::Comment(c) => {
                 // The tagging was painted with its own id; if it merged into an existing tagging, the new id is
                 // never created, so attach to whichever live tagging of that tag now covers it.
-                let Some(Row::Tagging(t)) = rows.iter().find(|r| matches!(r, Row::Tagging(t) if t.id == c.tagging))
-                else {
-                    continue;
-                };
+                let Some(t) = taggings.get(c.tagging.as_str()) else { continue };
                 let Some(tag) = tag_ids.get(t.tag.as_str()) else { continue };
                 let src = Rows { db, owner, err: RefCell::new(None) };
                 let target = src

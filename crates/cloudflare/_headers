@@ -10,3 +10,10 @@
   Cache-Control: no-cache
 /text/texts.json
   Cache-Control: no-cache
+# Security headers for every file (the Worker adds the same to its own responses; crates/api SECURITY_HEADERS and
+# content_security_policy: keep them in step).
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'
