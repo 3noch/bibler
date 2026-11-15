@@ -8,6 +8,12 @@ const m = await (await get("/text/bsb-restricted-v1/manifest.json")).json();
 assert.deepEqual(m.limits, { verses: 500, book_percent: 50 });
 assert.equal((await get(`/text/bsb-restricted-v1/${m.index}`)).status, 200, "its index (no words) is served");
 assert.equal((await get(`/text/bsb-restricted-v1/${m.books[0].file}`)).status, 404, "its book files aren't");
+// Nor by another spelling of the path: the asset router redirects these to the one above (the self-hosted server's
+// guard once let the first through).
+for (const other of ["bsb-restricted%2Dv1/", "bsb-restricted%2dv1/", "/bsb-restricted-v1/", "bsb-restricted-v1%2F"]) {
+  const res = await get(`/text/${other}${m.books[0].file}`);
+  assert.equal(res.status, 404, other);
+}
 
 const page = await get("/api/text/bsb-restricted-v1/page?from=0&to=2"); // Genesis 1: the title slot, 1:1, 1:2
 assert.equal(page.status, 200);

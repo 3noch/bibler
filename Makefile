@@ -106,6 +106,7 @@ WORKER_BUILD := build/tools/bin/worker-build
 WRANGLER := cd crates/cloudflare && PATH="$(CURDIR)/build/tools/bin:$$PATH" wrangler
 
 cloudflare-assets: $(TEXT) node_modules/.installed
+	node scripts/check-limited-routes.mjs build/text/texts.json crates/cloudflare/wrangler.toml
 	rm -rf $(CF_ASSETS)
 	$(NPM) run -w @bible-tags/app build -- --outDir ../../$(CF_ASSETS) --emptyOutDir
 	cp -R build/text $(CF_ASSETS)/text

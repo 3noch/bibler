@@ -76,7 +76,7 @@ texts without `limits`, and fail if a limited text's book file is in `build/page
 **Done:** `make pages` copies texts through `scripts/public-texts.mjs`: only texts without `limits`, a `texts.json`
 without them, and a failure if a limited text's directory ends up in the output.
 
-### - [ ] S2b (Medium, unverified) Check the same bypass on Cloudflare
+### - [x] S2b (Medium, unverified) Check the same bypass on Cloudflare
 
 `crates/cloudflare/wrangler.toml:31` (`run_worker_first`), `crates/cloudflare/src/lib.rs:485`.
 
@@ -86,6 +86,11 @@ falls through to the asset. Test it on QA (`curl --path-as-is`), and add the cas
 pattern list is hand-maintained per text, so a new limited text that isn't added there is served whole. The S1 fix
 (book files outside the assets directory, read by the Worker from somewhere else, e.g. R2 or bundled) removes both
 risks; at least make `cloudflare-assets` fail when a limited text in `texts.json` has no `run_worker_first` line.
+
+**Done:** checked under local `wrangler dev` (the same asset router): every other spelling (`%2D`, `%2d`, `//`,
+`%2F`) is a 307 to the canonical path, which reaches the Worker's 404; `.` and `..` segments 404 directly. Those
+cases are now in `test/pages.mjs`. `make cloudflare-assets` runs `scripts/check-limited-routes.mjs`, which fails if a
+limited text lacks its `run_worker_first` line. Not tried on the real edge (QA) yet.
 
 ### - [ ] S3 (Medium) No rollback on Durable Objects: a storage failure mid-op diverges the space
 
