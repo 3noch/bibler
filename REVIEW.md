@@ -36,7 +36,7 @@ injection sinks in the client (no `innerHTML`; tag colors are validated as `#rrg
 
 ## Security
 
-### - [ ] S1 (High) Licensed book files bypass the `/text` guard on the self-hosted server
+### - [x] S1 (High) Licensed book files bypass the `/text` guard on the self-hosted server
 
 `crates/server/src/texts.rs:100` (`guard`).
 
@@ -58,7 +58,11 @@ Fix: don't put limited texts' book files under the served directory at all. Eith
 separate tree (`build/text-private/<id>/`) that only the `page` handler reads, or serve `/text` from an explicit
 allowlist of files built at startup instead of a deny rule in front of `ServeDir`. Add a test with the two paths above.
 
-### - [ ] S2 (High) The offline-only build ships limited texts' book files
+**Done:** `/text` now serves only an allowlist of exact paths built at startup (every file under the text directory
+except limited texts' book files), compared undecoded, so no other spelling reaches a file. Tested in
+`tests/router.rs` with five spellings (mutation-checked: the old guard fails it) and against the real build.
+
+### - [x] S2 (High) The offline-only build ships limited texts' book files
 
 `Makefile:94` (`cp -R build/text build/pages/text`), deployed by `.github/workflows/pages.yml`.
 
@@ -68,6 +72,9 @@ and GitHub Pages serves everything. A licensed text added to `SOURCES` would be 
 
 Fix: the same separation as S1 solves this (a private tree is never copied). Until then, have `make pages` copy only
 texts without `limits`, and fail if a limited text's book file is in `build/pages`.
+
+**Done:** `make pages` copies texts through `scripts/public-texts.mjs`: only texts without `limits`, a `texts.json`
+without them, and a failure if a limited text's directory ends up in the output.
 
 ### - [ ] S2b (Medium, unverified) Check the same bypass on Cloudflare
 

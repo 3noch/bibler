@@ -87,11 +87,12 @@ fmt:
 nix:
 	nix-build default.nix -A app --argstr commit "$$(git rev-parse HEAD)" --argstr committedAt "$$(git log -1 --format=%cI)"
 
-# Static, server-less build: the client in local mode (VITE_SYNC=local, relative paths) + the text artifacts.
+# Static, server-less build: the client in local mode (VITE_SYNC=local, relative paths) + the text artifacts of texts
+# no license limits (a limited text's book files must never be published whole).
 pages: $(TEXT) node_modules/.installed
 	rm -rf build/pages
 	VITE_SYNC=local VITE_BASE=./ $(NPM) run -w @bible-tags/app build -- --outDir ../../build/pages --emptyOutDir
-	cp -R build/text build/pages/text
+	node scripts/public-texts.mjs build/text build/pages/text # not texts a license limits (they need a server)
 	touch build/pages/.nojekyll
 
 pages-serve: pages

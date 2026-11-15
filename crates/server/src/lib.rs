@@ -57,7 +57,7 @@ pub fn router(cfg: &Config) -> Result<Router, String> {
         migrate(old, &cfg.data)?;
     }
     let loaded = texts::load(&cfg.text_dir)?;
-    let limited: Arc<Vec<String>> = Arc::new(loaded.limited.keys().cloned().collect());
+    let served = Arc::new(loaded.served);
     let state = Arc::new(sync::AppState {
         store: Arc::new(store::SqliteStore::open(&cfg.data, listener)?.retention(cfg.retention_ms)),
         hub,
@@ -85,7 +85,7 @@ pub fn router(cfg: &Config) -> Result<Router, String> {
 
     let text = Router::new()
         .fallback_service(ServeDir::new(&cfg.text_dir))
-        .layer(middleware::from_fn(move |req, next| texts::guard(limited.clone(), req, next)));
+        .layer(middleware::from_fn(move |req, next| texts::guard(served.clone(), req, next)));
     let app = Router::new().nest("/api", api).nest("/text", text);
     let app = match &cfg.static_dir {
         // Unknown paths get index.html so client-side routes survive a reload.

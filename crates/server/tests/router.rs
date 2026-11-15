@@ -118,6 +118,16 @@ async fn a_limited_text_is_served_a_page_at_a_time() {
     // Its book files are never served as files; its manifest and index (no words) are.
     let (status, _, _) = get(&app, "/text/lim/02-GEN.0123456789abcdef.json", false).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    // Nor by another spelling of the same path (these reached the file when the guard matched the text id).
+    for other in [
+        "/text/li%6D/02-GEN.0123456789abcdef.json",
+        "/text/./lim/02-GEN.0123456789abcdef.json",
+        "/text//lim/02-GEN.0123456789abcdef.json",
+        "/text/lim/./02-GEN.0123456789abcdef.json",
+        "/text/lim/02-GEN.0123456789abcdef%2Ejson",
+    ] {
+        assert_eq!(get(&app, other, false).await.0, StatusCode::NOT_FOUND, "{other}");
+    }
     assert_eq!(get(&app, "/text/lim/manifest.json", false).await.0, StatusCode::OK);
     assert_eq!(get(&app, "/text/lim/index.0123456789abcdef.bin", false).await.0, StatusCode::OK);
     // 2 of its 4 verses at once (slots 3, 4: verses 3 and 4), not 3; and a text that isn't limited has no pages.

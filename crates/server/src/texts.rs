@@ -1,6 +1,6 @@
 //! Known texts and their valid ordinal ranges, read from text-build output (`<dir>/<text_id>/manifest.json` + the
 //! index it names), and for texts a license limits, their book files: those are served only a page at a time
-//! (`page`; `api::pages`), never as files (`guard`).
+//! (`page`; `api::pages`), never as files (`guard`, which serves only the files listed at startup).
 
 pub use api::check::Texts;
 use api::pages::{slice_book, Limits};
@@ -10,14 +10,18 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Every text under the text directory, and each limited text's book files (in manifest order).
+/// Every text under the text directory, each limited text's book files (in manifest order), and the files `/text`
+/// may serve.
 pub struct Loaded {
     pub texts: Texts,
     pub limited: HashMap<String, Vec<PathBuf>>,
+    /// Paths below `/text/` (`texts.json`, `<text_id>/<file>`), exactly as a request names them: every file under
+    /// the text directory except a limited text's book files.
+    pub served: HashSet<String>,
 }
 
 /// Load every `<text_id>/manifest.json` under `dir`.
@@ -47,7 +51,36 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
             );
         }
     }
-    Ok(Loaded { texts, limited })
+    let served = servable(dir, &limited)?;
+    Ok(Loaded { texts, limited, served })
+}
+
+/// The files under `dir` (top level and one directory down) that `/text` may serve: all but limited texts' book files.
+/// An allowlist rather than a rule about which paths to refuse, so no spelling of a path (percent-encoded, `.`
+/// segments) can reach a file left off it: requests are compared with these names as they arrive, undecoded.
+fn servable(dir: &Path, limited: &HashMap<String, Vec<PathBuf>>) -> Result<HashSet<String>, String> {
+    let hidden: HashSet<&PathBuf> = limited.values().flatten().collect();
+    let names = |d: &Path| -> Result<Vec<(String, PathBuf, bool)>, String> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(d).map_err(|e| format!("{}: {e}", d.display()))?.filter_map(Result::ok) {
+            let (Ok(t), Some(name)) = (e.file_type(), e.file_name().to_str().map(str::to_string)) else { continue };
+            out.push((name, e.path(), t.is_dir()));
+        }
+        Ok(out)
+    };
+    let mut served = HashSet::new();
+    for (name, path, is_dir) in names(dir)? {
+        if !is_dir {
+            served.insert(name);
+            continue;
+        }
+        for (file, p, sub_dir) in names(&path)? {
+            if !sub_dir && !hidden.contains(&p) {
+                served.insert(format!("{name}/{file}"));
+            }
+        }
+    }
+    Ok(served)
 }
 
 #[derive(Deserialize)]
@@ -96,11 +129,10 @@ pub async fn page(
     }
 }
 
-/// In front of `/text`: a limited text's directory serves only its manifest and index (which hold no words).
-pub async fn guard(limited: Arc<Vec<String>>, req: Request, next: Next) -> Response {
-    let mut parts = req.uri().path().trim_start_matches('/').splitn(2, '/');
-    let (id, file) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    if limited.iter().any(|l| l == id) && !(file == "manifest.json" || file.starts_with("index.")) {
+/// In front of `/text`: only the files listed at startup (`Loaded::served`), so a limited text's directory serves only
+/// its manifest and index (which hold no words).
+pub async fn guard<S: std::hash::BuildHasher>(served: Arc<HashSet<String, S>>, req: Request, next: Next) -> Response {
+    if !served.contains(req.uri().path().trim_start_matches('/')) {
         return StatusCode::NOT_FOUND.into_response();
     }
     next.run(req).await
