@@ -11,10 +11,10 @@ struct Mem(Connection);
 
 #[allow(clippy::unused_async_trait_impl)] // a synchronous database
 impl AccountsDb for Mem {
-    async fn exec(&self, sql: &str, params: Vec<Value>) -> Result<(), String> {
+    async fn exec(&self, sql: &str, params: Vec<Value>) -> Result<(), space::Error> {
         self.0.exec(sql, &params)
     }
-    async fn query(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Vec<Value>>, String> {
+    async fn query(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Vec<Value>>, space::Error> {
         self.0.query(sql, &params)
     }
 }

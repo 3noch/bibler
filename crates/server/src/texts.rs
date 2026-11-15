@@ -108,11 +108,11 @@ pub async fn page(
         parts
             .iter()
             .map(|p| {
-                let path = files.get(p.book).ok_or("no such book")?;
+                let path = files.get(p.book).ok_or(space::Error::from("no such book"))?;
                 let book = parsed_book(path)?;
                 Ok(slice_book(&book, p))
             })
-            .collect::<Result<Vec<_>, String>>()
+            .collect::<Result<Vec<_>, space::Error>>()
     })
     .await;
     match read {

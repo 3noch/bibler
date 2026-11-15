@@ -23,10 +23,11 @@
 //! (its hello read), and an object that never stored anything costs nothing. Until then reads answer as an empty
 //! space.
 
-use api::protocol::{ClientMsg, ServerMsg, MAX_FRAME, MAX_HELLO_PENDING, REPLAY_PAGE};
+use api::protocol::ServerMsg;
+use api::sync::{Answer, First, Next};
 use ops::Row;
 use serde::{Deserialize, Serialize};
-use space::{ApplyError, Db, Value};
+use space::{Db, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
@@ -125,7 +126,7 @@ impl DurableObject for Space {
                     .state
                     .block_concurrency_while(async move {
                         let db = crate::D1Accounts(env.d1("ACCOUNTS")?);
-                        api::groups::role_of(&db, &s, &o).await.map_err(worker::Error::RustError)
+                        api::groups::role_of(&db, &s, &o).await.map_err(rust)
                     })
                     .await?;
                 let Some(role) = role else { return Response::error("not a member", 403) };
@@ -148,7 +149,7 @@ impl DurableObject for Space {
                 if !self.created.get() {
                     return Response::from_json(&Vec::<Row>::new());
                 }
-                Response::from_json(&space::export(&self.db, &owner).map_err(worker::Error::RustError)?)
+                Response::from_json(&space::export(&self.db, &owner).map_err(rust)?)
             }
             "/kick" => {
                 let owner = url.query_pairs().find(|(k, _)| k == "owner").map(|(_, v)| v.into_owned());
@@ -160,8 +161,8 @@ impl DurableObject for Space {
                 let space = url.query_pairs().find(|(k, _)| k == "space").map(|(_, v)| v.into_owned());
                 if let (Some(space), true) = (space, self.created.get()) {
                     let db = crate::D1Accounts(self.env.d1("ACCOUNTS")?);
-                    if api::groups::role_of(&db, &space, &owner).await.map_err(worker::Error::RustError)?.is_none() {
-                        space::forget_history(&self.db, &owner).map_err(worker::Error::RustError)?;
+                    if api::groups::role_of(&db, &space, &owner).await.map_err(rust)?.is_none() {
+                        space::forget_history(&self.db, &owner).map_err(rust)?;
                     }
                 }
                 Response::ok("")
@@ -172,9 +173,8 @@ impl DurableObject for Space {
                     return Response::ok(""); // no comments to reassign
                 }
                 let now = now_ms();
-                let change = self
-                    .atomic(move |db| space::reassign_author(db, &r.space, &r.from, &r.to, now))
-                    .map_err(worker::Error::RustError)?;
+                let change =
+                    self.atomic(move |db| space::reassign_author(db, &r.space, &r.from, &r.to, now)).map_err(rust)?;
                 if let Some(c) = &change {
                     self.broadcast(&ServerMsg::Change { change: c }.json());
                 }
@@ -184,9 +184,7 @@ impl DurableObject for Space {
                 let m: Merge = req.json().await?;
                 self.create()?;
                 let now = now_ms();
-                let changes = self
-                    .atomic(move |db| space::merge(db, &m.owner, &m.from, &m.rows, now))
-                    .map_err(worker::Error::RustError)?;
+                let changes = self.atomic(move |db| space::merge(db, &m.owner, &m.from, &m.rows, now)).map_err(rust)?;
                 for c in &changes {
                     self.broadcast(&ServerMsg::Change { change: c }.json());
                 }
@@ -236,50 +234,41 @@ impl Space {
     async fn on_message(&self, ws: &WebSocket, message: WebSocketIncomingMessage) -> Result<()> {
         let WebSocketIncomingMessage::String(text) = message else { return Ok(()) };
         let Some(mut socket) = ws.deserialize_attachment::<Socket>()? else { return close(ws, "no session") };
-        if text.len() > MAX_FRAME {
-            return close(ws, "message too large");
+        if !socket.ready {
+            return match api::sync::first(&text, self.min_client_protocol) {
+                First::Hello(hello) => {
+                    // One event: nothing else runs between deciding on a reset and replaying (`api::sync::catch_up`).
+                    let mut delivered = Ok(());
+                    let db = self.created.get().then_some(&self.db);
+                    api::sync::catch_up(db, &socket.space, &hello, client(), |frame| {
+                        if delivered.is_ok() {
+                            delivered = ws.send_with_str(frame);
+                        }
+                    })
+                    .map_err(rust)?;
+                    delivered?;
+                    if socket.account && hello.history {
+                        let entries = match db {
+                            Some(db) => space::history(db, &socket.owner).map_err(rust)?,
+                            None => vec![],
+                        };
+                        ws.send_with_str(ServerMsg::History { entries: &entries }.json())?;
+                    }
+                    socket.ready = true;
+                    socket.history = hello.history;
+                    ws.serialize_attachment(socket)
+                }
+                // Normally the auto-response's (a ping spelled differently arrives here).
+                First::Ping => ws.send_with_str(ServerMsg::Pong { client: client() }.json()),
+                First::Outdated => {
+                    ws.send_with_str(ServerMsg::Outdated { client: client() }.json())?;
+                    ws.close(Some(1000), Some("outdated"))
+                }
+                First::Close(message) => close(ws, message),
+            };
         }
-        match (socket.ready, serde_json::from_str::<ClientMsg>(&text)) {
-            (false, Ok(ClientMsg::Hello { protocol, .. })) if protocol < self.min_client_protocol => {
-                ws.send_with_str(ServerMsg::Outdated { client: client() }.json())?;
-                ws.close(Some(1000), Some("outdated"))
-            }
-            (false, Ok(ClientMsg::Hello { after, last_op, mut pending, history, .. })) => {
-                let mut after = after;
-                let created = self.created.get();
-                // A replay can't be done or trusted (`space::needs_reset`): send the whole state instead. An empty
-                // space has nothing at any seq.
-                let needs_reset = if created {
-                    space::needs_reset(&self.db, after, last_op.as_deref(), space::REPLAY_LIMIT)
-                        .map_err(worker::Error::RustError)?
-                } else {
-                    after > 0
-                };
-                if needs_reset {
-                    pending.truncate(MAX_HELLO_PENDING);
-                    let reset = if created {
-                        space::reset(&self.db, &socket.space, &pending).map_err(worker::Error::RustError)?
-                    } else {
-                        space::Reset { seq: 0, last_op: None, rows: vec![], applied: vec![] }
-                    };
-                    ws.send_with_str(ServerMsg::reset(&reset).json())?;
-                    after = reset.seq;
-                }
-                let seq = if created { self.replay(ws, after)? } else { after };
-                ws.send_with_str(ServerMsg::Ready { seq, build: api::build(), client: client() }.json())?;
-                if socket.account && history {
-                    let entries = if created {
-                        space::history(&self.db, &socket.owner).map_err(worker::Error::RustError)?
-                    } else {
-                        vec![]
-                    };
-                    ws.send_with_str(ServerMsg::History { entries: &entries }.json())?;
-                }
-                socket.ready = true;
-                socket.history = history;
-                ws.serialize_attachment(socket)
-            }
-            (true, Ok(ClientMsg::Op { op })) => {
+        match api::sync::next(&text) {
+            Next::Op(op) => {
                 // A text is loaded the first time an op names it. No other event runs meanwhile, so ops are still
                 // checked and applied in the order they arrived.
                 if let ops::Intent::Paint { text_id, .. } | ops::Intent::Erase { text_id, .. } = &op.intent {
@@ -296,18 +285,16 @@ impl Space {
                 }
                 self.op(ws, &socket, &op)
             }
-            (true, Ok(ClientMsg::History { entries })) => self.history(&socket, entries),
-            // Normally the auto-response's (a ping spelled differently arrives here).
-            (_, Ok(ClientMsg::Ping)) => ws.send_with_str(ServerMsg::Pong { client: client() }.json()),
-            (false, _) => close(ws, "expected hello"),
-            (true, _) => close(ws, "expected an op"),
+            Next::History(entries) => self.history(&socket, entries),
+            Next::Ping => ws.send_with_str(ServerMsg::Pong { client: client() }.json()),
+            Next::Close(message) => close(ws, message),
         }
     }
 
     /// Create the schema before the first write.
     fn create(&self) -> Result<()> {
         if !self.created.get() {
-            self.atomic(space::init).map_err(worker::Error::RustError)?;
+            self.atomic(space::init).map_err(rust)?;
             self.created.set(true);
         }
         Ok(())
@@ -340,53 +327,30 @@ impl Space {
         }
     }
 
-    /// Send every change after `after`; returns the last seq sent (or `after`).
-    fn replay(&self, ws: &WebSocket, mut after: u64) -> Result<u64> {
-        loop {
-            let page = space::changes_since(&self.db, after, REPLAY_PAGE).map_err(worker::Error::RustError)?;
-            for c in &page {
-                ws.send_with_str(ServerMsg::Change { change: c }.json())?;
-                after = c.seq;
-            }
-            if page.len() < REPLAY_PAGE {
-                return Ok(after);
-            }
-        }
-    }
-
     fn op(&self, ws: &WebSocket, socket: &Socket, op: &ops::Op) -> Result<()> {
-        let reject = |code: &str, message: String| {
-            ws.send_with_str(ServerMsg::Reject { op_id: &op.op_id, code, message }.json())
-        };
-        if !socket.write {
-            return reject("read_only", "you can view this group but not change it".into());
-        }
-        if let Err((code, message)) = crate::texts::with(|t| api::check::check_op(t, op)) {
-            return reject(code, message);
-        }
-        self.create()?;
         let now = now_ms();
-        let (space_id, author, mut op2) = (socket.space.clone(), socket.owner.clone(), op.clone());
-        api::check::clamp_time(&mut op2, now);
-        match self.atomic(move |db| space::apply_by(db, &space_id, &author, &op2, now)) {
-            Ok(applied) => {
-                if !applied.duplicate {
-                    self.broadcast(&ServerMsg::Change { change: &applied.change }.json());
-                    // A little pruning per op keeps up without long-running work.
-                    let before = now.saturating_sub(self.retention_ms);
-                    if let Err(e) = self.atomic(move |db| space::prune(db, before, space::PRUNE_BATCH)) {
-                        worker::console_error!("prune: {e}");
-                    }
+        let op2 = match crate::texts::with(|t| api::sync::admit(t, socket.write, op, now)) {
+            Ok(op) => op,
+            Err(reject) => return ws.send_with_str(reject),
+        };
+        self.create()?;
+        let (space_id, author) = (socket.space.clone(), socket.owner.clone());
+        let result = self.atomic(move |db| space::apply_by(db, &space_id, &author, &op2, now));
+        if let Ok(applied) = &result {
+            if !applied.duplicate {
+                self.broadcast(&ServerMsg::Change { change: &applied.change }.json());
+                // A little upkeep per op keeps up without long-running work.
+                let retention_ms = self.retention_ms;
+                if let Err(e) = self.atomic(move |db| space::upkeep(db, now, retention_ms)) {
+                    worker::console_error!("upkeep: {e}");
                 }
-                ws.send_with_str(ServerMsg::Ack { op_id: &op.op_id, seq: applied.change.seq }.json())
             }
-            Err(ApplyError::Op(e)) => reject(e.code(), e.to_string()),
-            Err(ApplyError::Refused(code)) => reject(code, space::refused_message(code).into()),
-            // Not the op's fault (storage failed): a reject would make the client drop it for good, so close instead;
-            // the client reconnects and re-sends it (ops are idempotent).
-            Err(ApplyError::Internal(e)) => {
+        }
+        match api::sync::answer(&op.op_id, &result) {
+            Answer::Send(frame) => ws.send_with_str(frame),
+            Answer::Close(message, e) => {
                 worker::console_error!("apply {}: {e}", op.op_id);
-                close(ws, "storage error; reconnect")
+                close(ws, message)
             }
         }
     }
@@ -401,8 +365,7 @@ impl Space {
         }
         self.create()?;
         let owner = socket.owner.clone();
-        let changed =
-            self.atomic(move |db| space::put_history(db, &owner, &entries)).map_err(worker::Error::RustError)?;
+        let changed = self.atomic(move |db| space::put_history(db, &owner, &entries)).map_err(rust)?;
         if changed.is_empty() {
             return Ok(());
         }
@@ -439,7 +402,7 @@ fn client() -> Option<&'static str> {
 }
 
 /// Whether this object's storage has the space schema (anything was ever written).
-fn has_schema(db: &Sql) -> std::result::Result<bool, String> {
+fn has_schema(db: &Sql) -> std::result::Result<bool, space::Error> {
     Ok(!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'changes'", &[])?.is_empty())
 }
 
@@ -458,25 +421,34 @@ fn bind(params: &[Value]) -> Vec<SqlStorageValue> {
         .collect()
 }
 
+fn sql_error(e: &worker::Error) -> space::Error {
+    space::Error::from_message(e.to_string())
+}
+
+/// A storage (or other) error as the Worker's.
+pub(crate) fn rust(e: impl std::fmt::Display) -> worker::Error {
+    worker::Error::RustError(e.to_string())
+}
+
 impl Db for Sql {
-    fn exec(&self, sql: &str, params: &[Value]) -> std::result::Result<(), String> {
-        let cursor = self.0.exec(sql, bind(params)).map_err(|e| e.to_string())?;
+    fn exec(&self, sql: &str, params: &[Value]) -> std::result::Result<(), space::Error> {
+        let cursor = self.0.exec(sql, bind(params)).map_err(|e| sql_error(&e))?;
         // Run the statement to completion.
-        cursor.raw().try_for_each(|r| r.map(drop)).map_err(|e| e.to_string())
+        cursor.raw().try_for_each(|r| r.map(drop)).map_err(|e| sql_error(&e))
     }
 
-    fn query(&self, sql: &str, params: &[Value]) -> std::result::Result<Vec<Vec<Value>>, String> {
-        let cursor = self.0.exec(sql, bind(params)).map_err(|e| e.to_string())?;
+    fn query(&self, sql: &str, params: &[Value]) -> std::result::Result<Vec<Vec<Value>>, space::Error> {
+        let cursor = self.0.exec(sql, bind(params)).map_err(|e| sql_error(&e))?;
         cursor
             .raw()
             .map(|row| {
-                row.map_err(|e| e.to_string())?
+                row.map_err(|e| sql_error(&e))?
                     .into_iter()
                     .map(|v| match v {
                         SqlStorageValue::Null => Ok(Value::Null),
                         SqlStorageValue::Integer(n) => Ok(Value::Int(n)),
                         SqlStorageValue::String(s) => Ok(Value::Text(s)),
-                        other => Err(format!("unexpected SQL value {other:?}")),
+                        other => Err(space::Error::Storage(format!("unexpected SQL value {other:?}"))),
                     })
                     .collect()
             })

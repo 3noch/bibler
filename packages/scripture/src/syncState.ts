@@ -26,7 +26,8 @@ export const PROTOCOL = 1;
 
 export type ServerMsg =
   | { type: "change"; change: Change }
-  | { type: "ready"; seq: number; build?: Build; client?: string }
+  /** `pruned_through`: deleted rows last written at or before it can be dropped (`collect`); older servers omit it. */
+  | { type: "ready"; seq: number; pruned_through?: number; build?: Build; client?: string }
   /** The answer to a ping (handled by the socket's owner, not SyncState): the client version served now. */
   | { type: "pong"; client?: string }
   /** This member's reading history (all of it after `ready`, then other devices' changes); handled by the
@@ -56,6 +57,51 @@ export interface Snapshot {
   pending: Op[];
   undo: string[][];
   redo: string[][];
+  /** Each deleted row's last change (`rowKey` -> seq), for `collect`. Absent from older snapshots. */
+  dead?: [string, number][];
+}
+
+const isDead = (r: Row) => "deleted_at" in r && r.deleted_at !== null;
+
+/** A tag, tagging or comment's key in `SyncState.dead`. */
+const rowKey = (r: Row) => `${r.table}:${"id" in r ? r.id : ""}`;
+
+/**
+ * Drop the deleted rows of `rows` whose last change (`dead`) is at or before `through` and that nothing refers to: no
+ * comment on a tagging, no tagging merged into it, no tagging of a tag. Nothing can revert them (their change was
+ * pruned), and nothing shows them. The server does the same (crates/space/src/lib.rs, `collect`), so a reset sends
+ * neither. Returns how many were dropped.
+ */
+export function collect(rows: MemRows, dead: Map<string, number>, through: number): number {
+  const done = (r: Row) => {
+    const at = dead.get(rowKey(r));
+    return at !== undefined && at <= through && "deleted_at" in r && r.deleted_at !== null;
+  };
+  let n = 0;
+  const drop = (r: Row) => {
+    dead.delete(rowKey(r));
+    n++;
+  };
+  for (const c of [...rows.comments.values()]) if (done(c)) (rows.comments.delete(c.id), drop(c));
+  const refs = new Map<string, number>(); // tagging id -> comments on it + taggings merged into it
+  const bump = (id: string, by: number) => refs.set(id, (refs.get(id) ?? 0) + by);
+  for (const c of rows.comments.values()) bump(c.tagging, 1);
+  for (const t of rows.taggings.values()) if (t.merged_into) bump(t.merged_into, 1);
+  const work = [...rows.taggings.values()];
+  while (work.length) {
+    const t = work.pop()!;
+    if (!rows.taggings.has(t.id) || !done(t) || (refs.get(t.id) ?? 0) > 0) continue;
+    rows.taggings.delete(t.id);
+    drop(t);
+    if (t.merged_into) {
+      bump(t.merged_into, -1);
+      const into = rows.taggings.get(t.merged_into);
+      if (into) work.push(into);
+    }
+  }
+  const used = new Set([...rows.taggings.values()].map((t) => t.tag));
+  for (const t of [...rows.tags.values()]) if (done(t) && !used.has(t.id)) (rows.tags.delete(t.id), drop(t));
+  return n;
 }
 
 export type Status = "offline" | "syncing" | "synced";
@@ -78,6 +124,8 @@ export class SyncState {
   private stale = false;
   undo: string[][] = [];
   redo: string[][] = [];
+  /** Each deleted row in `base` -> the seq of its last change (`collect`). */
+  readonly dead = new Map<string, number>();
   status: Status = "offline";
   /** Recently confirmed op ids (oldest first) and the same as a set. */
   private confirmed: string[] = [];
@@ -110,6 +158,9 @@ export class SyncState {
       this.redo = snap.redo;
       this.confirmed = snap.confirmed ?? [];
       this.confirmedSet = new Set(this.confirmed);
+      for (const [k, seq] of snap.dead ?? []) this.dead.set(k, seq);
+      // From before `dead` was kept: their last change is at most `seq` (a safe guess: collected later, never early).
+      for (const r of snap.rows) if (isDead(r) && !this.dead.has(rowKey(r))) this.dead.set(rowKey(r), snap.seq);
     }
     this._view = this.base;
     this.rebuild();
@@ -250,6 +301,10 @@ export class SyncState {
         if (c.seq <= this.seq) return true; // already have it
         if (c.seq !== this.seq + 1) return false; // gap: reconnect and replay from our seq
         this.base.applyChange(c);
+        for (const rc of c.rows) {
+          if (isDead(rc.after)) this.dead.set(rowKey(rc.after), c.seq);
+          else this.dead.delete(rowKey(rc.after));
+        }
         this.seq = c.seq;
         this.lastOp = c.op_id;
         this.confirm(c.op_id);
@@ -263,6 +318,8 @@ export class SyncState {
         return true;
       }
       case "ready":
+        // Before the flush: the rebuild then sees the base without the collected rows.
+        if (msg.pruned_through && collect(this.base, this.dead, msg.pruned_through)) this.stale = true;
         this.flush();
         this.status = "synced";
         if (this.send) for (const op of this._pending) this.send({ type: "op", op });
@@ -291,6 +348,9 @@ export class SyncState {
       case "reset": {
         this.flush();
         this.base = new MemRows(msg.rows, msg.changes);
+        this.dead.clear();
+        // Each row's last change is at most the reset's seq: a safe guess (collected later, never early).
+        for (const r of msg.rows) if (isDead(r)) this.dead.set(rowKey(r), msg.seq);
         if (msg.seq < this.seq) this.wentBack = true;
         this.seq = msg.seq;
         this.lastOp = msg.last_op ?? null;
@@ -401,6 +461,7 @@ export class SyncState {
       undo: this.undo,
       redo: this.redo,
       confirmed: this.confirmed,
+      dead: [...this.dead],
     };
   }
 }

@@ -14,12 +14,12 @@ use std::sync::Arc;
 pub struct Accounts(pub Arc<dyn Store>);
 
 impl AccountsDb for Accounts {
-    async fn exec(&self, sql: &str, params: Vec<Value>) -> Result<(), String> {
+    async fn exec(&self, sql: &str, params: Vec<Value>) -> Result<(), space::Error> {
         let (store, sql) = (self.0.clone(), sql.to_string());
         blocking(move || store.accounts_exec(&sql, params)).await?
     }
 
-    async fn query(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Vec<Value>>, String> {
+    async fn query(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Vec<Value>>, space::Error> {
         let (store, sql) = (self.0.clone(), sql.to_string());
         blocking(move || store.accounts_query(&sql, params)).await?
     }

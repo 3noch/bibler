@@ -1,11 +1,8 @@
 //! Sign in with Google (flow and rules: `api::google`, `api::accounts`).
 
-use crate::store::{Identity, Store};
-use crate::sync::{blocking, internal, new_session_cookie, now_ms, owner_of, same_origin, session_token, AppState};
-use api::accounts::SignIn;
+use crate::sync::{blocking, internal, new_session_cookie, now_ms, same_origin, session_token, AppState};
 pub use api::google::Google;
 use api::google::{callback_url as callback_for, flow_cookie as flow_value, parse_flow, TokenResponse};
-use api::session::{random_hex, token_hash};
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -80,13 +77,13 @@ pub async fn google_callback(State(st): State<Arc<AppState>>, headers: HeaderMap
     }
     let form = api::google::token_form(&g, &code, &callback_url(&st, &headers), verifier);
     let token_url = g.token_url.clone();
-    let token = blocking(move || -> Result<TokenResponse, String> {
+    let token = blocking(move || -> Result<TokenResponse, space::Error> {
         let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
         // Bounded, so a stalled provider can't hold a blocking thread.
         let agent: ureq::Agent =
             ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(15))).build().into();
         let mut res = agent.post(&token_url).send_form(form).map_err(|e| e.to_string())?;
-        res.body_mut().read_json::<TokenResponse>().map_err(|e| e.to_string())
+        Ok(res.body_mut().read_json::<TokenResponse>().map_err(|e| e.to_string())?)
     })
     .await;
     let token = match token {
@@ -100,9 +97,10 @@ pub async fn google_callback(State(st): State<Arc<AppState>>, headers: HeaderMap
         Ok(i) => i,
         Err(code) => return fail(code),
     };
-    let current = owner_of(&st, &headers).await;
-    let old_session = session_token(&headers).map(|t| token_hash(&t));
-    let token = match sign_in(&st, current, identity, old_session).await {
+    let db = crate::groups::Accounts(st.store.clone());
+    let spaces = Spaces(st.clone());
+    let old = session_token(&headers);
+    let token = match api::accounts::sign_in_with(&db, &spaces, old.as_deref(), &identity, now_ms()).await {
         Ok(t) => t,
         Err(e) => {
             tracing::error!("sign-in: {e}");
@@ -117,80 +115,25 @@ pub async fn google_callback(State(st): State<Arc<AppState>>, headers: HeaderMap
     res
 }
 
-/// Decide the account for `identity` given the session's current owner (merging an anonymous owner into an
-/// existing account: its personal data, its groups and its comments in them), and open a new session for it.
-/// Returns the new session token.
-async fn sign_in(
-    st: &Arc<AppState>,
-    current: Option<String>,
-    identity: Identity,
-    old: Option<String>,
-) -> Result<String, String> {
-    let store = st.store.clone();
-    let (owner, merged) = blocking(move || account_for(store.as_ref(), current.as_deref(), &identity)).await??;
-    if let Some(from) = merged {
-        carry_groups(st, &from, &owner).await?;
+/// Signing in's work in the spaces (`api::accounts::Spaces`): the store's merge and reassign, which publish their
+/// changes to the hub, and kicks through the hub.
+struct Spaces(Arc<AppState>);
+
+impl api::accounts::Spaces for Spaces {
+    async fn merge(&self, from: &str, into: &str, now: i64) -> Result<usize, space::Error> {
+        let (store, f, i) = (self.0.store.clone(), from.to_string(), into.to_string());
+        // Personal spaces: the space id is the owner id.
+        let n = blocking(move || store.merge(&f, &f, &i, &i, now)).await??;
+        tracing::info!("merged {n} changes from anonymous owner {from} into {into}");
+        Ok(n)
     }
-    let store = st.store.clone();
-    blocking(move || {
-        let now = now_ms();
-        if let Some(h) = old {
-            store.delete_session(&h)?;
-        }
-        let token = random_hex(32)?;
-        store.create_session(&token_hash(&token), &owner, now)?;
-        Ok(token)
-    })
-    .await?
-}
 
-/// The account `identity` signs in to; also the anonymous owner merged into it, if any (its personal data is
-/// copied here; `carry_groups` does the rest).
-fn account_for(
-    store: &dyn Store,
-    current: Option<&str>,
-    identity: &Identity,
-) -> Result<(String, Option<String>), String> {
-    let now = now_ms();
-    let existing = store.identity_owner(&identity.provider, &identity.subject)?;
-    let anonymous = match current {
-        Some(c) => store.owner_identity(c)?.is_none(),
-        None => false,
-    };
-    Ok(match api::accounts::sign_in(current, anonymous, existing.as_deref()) {
-        SignIn::Existing { owner, merge_from } => {
-            if let Some(a) = &merge_from {
-                // Personal spaces: the space id is the owner id.
-                let n = store.merge(a, a, &owner, &owner, now)?;
-                tracing::info!("merged {n} changes from anonymous owner {a} into {owner}");
-            }
-            (owner, merge_from)
-        }
-        SignIn::Link(a) => {
-            store.add_identity(identity, &a, now)?;
-            (a, None)
-        }
-        SignIn::New => {
-            let o = random_hex(16)?;
-            store.create_owner(&o, now)?;
-            store.add_identity(identity, &o, now)?;
-            (o, None)
-        }
-    })
-}
-
-/// The anonymous owner `from`, merged into account `to`, may have joined (or created) groups: its comments there
-/// become `to`'s (so they stay editable), its sockets there are closed, then its memberships move to `to`.
-async fn carry_groups(st: &Arc<AppState>, from: &str, to: &str) -> Result<(), String> {
-    let db = crate::groups::Accounts(st.store.clone());
-    let now = now_ms();
-    for space in api::groups::spaces_of(&db, from).await? {
-        let (store, s, f, t) = (st.store.clone(), space.clone(), from.to_string(), to.to_string());
+    async fn reassign(&self, space: &str, from: &str, to: &str, now: i64) -> Result<(), space::Error> {
+        let (store, s, f, t) = (self.0.store.clone(), space.to_string(), from.to_string(), to.to_string());
         blocking(move || store.reassign_author(&s, &f, &t, now)).await??;
-        st.hub.kick(&space, from);
+        self.0.hub.kick(space, from);
+        Ok(())
     }
-    api::groups::move_memberships(&db, from, to, now).await?;
-    Ok(())
 }
 
 /// `POST /api/logout`.
@@ -198,11 +141,9 @@ pub async fn logout(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Resp
     if !same_origin(&st, &headers) {
         return (StatusCode::FORBIDDEN, "cross-origin").into_response();
     }
-    if let Some(t) = session_token(&headers) {
-        let (store, h) = (st.store.clone(), token_hash(&t));
-        if let Ok(Err(e)) | Err(e) = blocking(move || store.delete_session(&h)).await {
-            return internal(&e);
-        }
+    let db = crate::groups::Accounts(st.store.clone());
+    if let Err(e) = api::accounts::logout(&db, session_token(&headers).as_deref()).await {
+        return internal(&e);
     }
     let clear = api::session::clear_session_cookie(st.secure_cookies);
     ([(header::SET_COOKIE, clear)], StatusCode::NO_CONTENT).into_response()

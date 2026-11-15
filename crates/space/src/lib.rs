@@ -13,6 +13,12 @@
 //! change keeps its row (seq, author, op id), so a re-sent op is still recognized as a duplicate forever; it just
 //! can no longer be replayed or reverted. `meta.pruned_through` is the last pruned seq: a client whose last seq is
 //! older gets a [`reset`] (every row) instead of a replay.
+//!
+//! **Collection**: each row records the seq of the last change that wrote it (`changed_seq`). Once that change is
+//! pruned nothing can revert the row, so a deleted row nothing refers to (no comment on a tagging, no tagging merged
+//! into it, no tagging of a tag) is deleted outright when its change is pruned ([`prune`] does it). Such a row only
+//! ever mattered to undo; clients drop it by the same rule (`packages/scripture/src/syncState.ts`, `collect`). Change
+//! rows themselves (kept after pruning so a re-sent op is still a duplicate) are deleted after [`OP_ID_KEEP_MS`].
 
 mod history;
 pub use history::{forget_history, history, merge as merge_history, put_history, HistoryEntry, Pos, HISTORY_KEEP};
@@ -64,14 +70,62 @@ impl<T: Into<Value>> From<Option<T>> for Value {
     }
 }
 
+/// A storage failure. Most callers only log it; [`Error::Constraint`] says a write broke a uniqueness or foreign-key
+/// constraint, which (since every op is checked first) means another write raced it: retrying sees that write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    Constraint(String),
+    Storage(String),
+}
+
+impl Error {
+    /// Classify an SQLite error message (Durable Objects and D1 give only text): `... constraint failed ...`.
+    #[must_use]
+    pub fn from_message(message: String) -> Self {
+        if message.contains("constraint failed") {
+            Error::Constraint(message)
+        } else {
+            Error::Storage(message)
+        }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Constraint(m) | Error::Storage(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<String> for Error {
+    fn from(e: String) -> Self {
+        Error::Storage(e)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(e: &str) -> Self {
+        Error::Storage(e.to_string())
+    }
+}
+
+impl From<Error> for String {
+    fn from(e: Error) -> Self {
+        e.to_string()
+    }
+}
+
 /// Synchronous SQL with positional `?` parameters.
 pub trait Db {
     /// # Errors
     /// On SQL failure.
-    fn exec(&self, sql: &str, params: &[Value]) -> Result<(), String>;
+    fn exec(&self, sql: &str, params: &[Value]) -> Result<(), Error>;
     /// # Errors
     /// On SQL failure.
-    fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, String>;
+    fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Error>;
 }
 
 /// Run once per database open (idempotent). No PRAGMAs: Durable Objects reject most of them; the self-hosted
@@ -124,6 +178,7 @@ pub const SCHEMA: &[&str] = &[
       deleted_at INTEGER
     )",
     "CREATE INDEX IF NOT EXISTS comments_by_tagging ON comments (owner_id, tagging_id)",
+    // Further tables and indexes come from `MIGRATIONS`.
     // Each member's reading history (`history`): not part of the change log.
     "CREATE TABLE IF NOT EXISTS history (
       owner_id TEXT NOT NULL,
@@ -147,19 +202,68 @@ pub const SCHEMA: &[&str] = &[
     )",
 ];
 
-/// Create the tables if needed.
+/// The schema version [`init`] brings a database to. [`SCHEMA`] is version 1; [`migrate`] takes it from there.
+pub const SCHEMA_VERSION: i64 = 3;
+
+/// Create the tables if needed and bring them to [`SCHEMA_VERSION`], one version at a time.
 ///
 /// # Errors
-/// On SQL failure.
-pub fn init(db: &impl Db) -> Result<(), String> {
+/// On SQL failure, or a database newer than this code.
+pub fn init(db: &impl Db) -> Result<(), Error> {
     SCHEMA.iter().try_for_each(|s| db.exec(s, &[]))?;
     let version = db.query("SELECT value FROM meta WHERE key = 'schema'", &[])?;
-    if version.first().map(|r| &r[0]) == Some(&Value::Text("1".into())) {
-        // v2: comment authors (shared spaces show who wrote what).
-        db.exec("ALTER TABLE comments ADD COLUMN author_id TEXT", &[])?;
-        db.exec("UPDATE meta SET value = '2' WHERE key = 'schema'", &[])?;
+    let version: i64 = match version.first().map(|r| &r[0]) {
+        Some(Value::Text(v)) => v.parse().map_err(|e| format!("schema version {v:?}: {e}"))?,
+        v => return Err(format!("schema version: {v:?}").into()),
+    };
+    if version > SCHEMA_VERSION {
+        return Err(format!("the space's schema is version {version}; this server knows up to {SCHEMA_VERSION}").into());
+    }
+    for to in version + 1..=SCHEMA_VERSION {
+        migrate(db, to)?;
+        db.exec("UPDATE meta SET value = ? WHERE key = 'schema'", &[to.to_string().into()])?;
     }
     Ok(())
+}
+
+/// Take a database from version `to - 1` to `to` (in the caller's transaction). Append only.
+fn migrate(db: &impl Db, to: i64) -> Result<(), Error> {
+    match to {
+        // Comment authors (shared spaces show who wrote what).
+        2 => db.exec("ALTER TABLE comments ADD COLUMN author_id TEXT", &[]),
+        // The seq of the last change that wrote each row, so deleted rows can be collected once it is pruned.
+        3 => {
+            for table in ["tags", "taggings", "comments"] {
+                db.exec(&format!("ALTER TABLE {table} ADD COLUMN changed_seq INTEGER NOT NULL DEFAULT 0"), &[])?;
+                let dead = format!(
+                    "CREATE INDEX IF NOT EXISTS {table}_dead ON {table} (changed_seq) WHERE deleted_at IS NOT NULL"
+                );
+                db.exec(&dead, &[])?;
+            }
+            db.exec("CREATE INDEX IF NOT EXISTS taggings_by_tag ON taggings (owner_id, tag_id)", &[])?;
+            db.exec(
+                "CREATE INDEX IF NOT EXISTS taggings_merged ON taggings (merged_into) WHERE merged_into IS NOT NULL",
+                &[],
+            )?;
+            mark_changed_rows(db)
+        }
+        _ => Err(format!("no migration to schema version {to}").into()),
+    }
+}
+
+/// v3's data step: give rows written by changes that aren't pruned their seq (the others keep 0: their last change is
+/// gone), then collect what that already allows.
+fn mark_changed_rows(db: &impl Db) -> Result<(), Error> {
+    let through = pruned_through(db)?;
+    for r in db.query("SELECT seq, payload FROM changes WHERE seq > ? ORDER BY seq", &[through.into()])? {
+        let change = parse_change(text(&r[1])?)?;
+        for rc in &change.rows {
+            if let Some((table, id)) = table_and_id(&rc.after) {
+                db.exec(&format!("UPDATE {table} SET changed_seq = ? WHERE id = ?"), &[change.seq.into(), id.into()])?;
+            }
+        }
+    }
+    collect(db, -1, i64::try_from(through).map_err(|e| e.to_string())?)
 }
 
 #[derive(Debug)]
@@ -170,12 +274,18 @@ pub enum ApplyError {
     /// would exceed [`MAX_CHANGE_BYTES`]) or `too_many_tags` ([`MAX_TAGS`]).
     Refused(&'static str),
     /// Storage failure; the op had no effect.
-    Internal(String),
+    Internal(Error),
+}
+
+impl From<Error> for ApplyError {
+    fn from(e: Error) -> Self {
+        ApplyError::Internal(e)
+    }
 }
 
 impl From<String> for ApplyError {
     fn from(e: String) -> Self {
-        ApplyError::Internal(e)
+        ApplyError::Internal(Error::Storage(e))
     }
 }
 
@@ -274,7 +384,7 @@ pub fn apply_by(db: &impl Db, owner: &str, author: &str, op: &Op, now: i64) -> R
     }
     join(db, owner, now)?;
     for rc in &change.rows {
-        write_row(db, owner, &rc.after)?;
+        write_row(db, owner, &rc.after, change.seq)?;
     }
     insert_payload(db, owner, &change, payload, now)?;
     Ok(Applied { change, duplicate: false })
@@ -285,14 +395,14 @@ pub fn apply_by(db: &impl Db, owner: &str, author: &str, op: &Op, now: i64) -> R
 ///
 /// # Errors
 /// On storage failure, or if a requested change was pruned.
-pub fn changes_since(db: &impl Db, after: u64, limit: usize) -> Result<Vec<Change>, String> {
+pub fn changes_since(db: &impl Db, after: u64, limit: usize) -> Result<Vec<Change>, Error> {
     let rows = db.query(
         "SELECT payload FROM changes WHERE seq > ? ORDER BY seq LIMIT ?",
         &[after.into(), (limit as u64).into()],
     )?;
     rows.iter()
         .map(|r| match text(&r[0])? {
-            PRUNED => Err(format!("changes after {after} were pruned")),
+            PRUNED => Err(format!("changes after {after} were pruned").into()),
             payload => parse_change(payload),
         })
         .collect()
@@ -310,9 +420,9 @@ pub const PRUNE_BATCH: usize = 64;
 ///
 /// # Errors
 /// On storage failure.
-pub fn pruned_through(db: &impl Db) -> Result<u64, String> {
+pub fn pruned_through(db: &impl Db) -> Result<u64, Error> {
     let r = db.query("SELECT value FROM meta WHERE key = 'pruned_through'", &[])?;
-    r.first().map_or(Ok(0), |r| text(&r[0])?.parse().map_err(|e| format!("pruned_through: {e}")))
+    r.first().map_or(Ok(0), |r| text(&r[0])?.parse().map_err(|e| format!("pruned_through: {e}").into()))
 }
 
 /// Blank the payload of up to `limit` of the oldest changes created before `before` (ms), continuing where the last
@@ -321,7 +431,7 @@ pub fn pruned_through(db: &impl Db) -> Result<u64, String> {
 ///
 /// # Errors
 /// On storage failure.
-pub fn prune(db: &impl Db, before: i64, limit: usize) -> Result<usize, String> {
+pub fn prune(db: &impl Db, before: i64, limit: usize) -> Result<usize, Error> {
     let from = pruned_through(db)?;
     let rows = db.query(
         "SELECT seq, created_at FROM changes WHERE seq > ? ORDER BY seq LIMIT ?",
@@ -342,7 +452,76 @@ pub fn prune(db: &impl Db, before: i64, limit: usize) -> Result<usize, String> {
         &[last.to_string().into()],
     )?;
     db.exec("UPDATE changes SET payload = ? WHERE seq > ? AND seq <= ?", &[PRUNED.into(), from.into(), last.into()])?;
+    collect(db, i64::try_from(from).map_err(|e| e.to_string())?, last)?;
     Ok(rows.iter().take_while(|r| int(&r[0]).is_ok_and(|s| s <= last)).count())
+}
+
+/// Delete the deleted rows whose last change is in seqs `(after, through]` (just pruned) and that nothing refers to,
+/// then whatever deleting them frees (a tagging's tag, the tagging it merged into, a comment's tagging), as long as
+/// those are deleted and their last change is pruned too. Everything up to `through` must be pruned.
+fn collect(db: &impl Db, after: i64, through: i64) -> Result<(), Error> {
+    let range = [after.into(), through.into()];
+    let ids = |sql: &str, params: &[Value]| -> Result<Vec<String>, Error> {
+        db.query(sql, params)?.iter().map(|r| text(&r[0]).map(str::to_string)).collect()
+    };
+    // Deleted comments refer to nothing that matters; their taggings may be freed.
+    let mut taggings = ids(
+        "SELECT DISTINCT tagging_id FROM comments WHERE deleted_at IS NOT NULL AND changed_seq > ? AND changed_seq <= ?",
+        &range,
+    )?;
+    db.exec("DELETE FROM comments WHERE deleted_at IS NOT NULL AND changed_seq > ? AND changed_seq <= ?", &range)?;
+    taggings.extend(ids(
+        "SELECT id FROM taggings WHERE deleted_at IS NOT NULL AND changed_seq > ? AND changed_seq <= ?",
+        &range,
+    )?);
+    let mut tags =
+        ids("SELECT id FROM tags WHERE deleted_at IS NOT NULL AND changed_seq > ? AND changed_seq <= ?", &range)?;
+    while let Some(id) = taggings.pop() {
+        let r = db.query(
+            "SELECT owner_id, tag_id, merged_into FROM taggings t WHERE id = ?1 AND deleted_at IS NOT NULL
+               AND changed_seq <= ?2
+               AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.owner_id = t.owner_id AND c.tagging_id = t.id)
+               AND NOT EXISTS (SELECT 1 FROM taggings m WHERE m.merged_into = t.id)",
+            &[(&id).into(), through.into()],
+        )?;
+        let Some(r) = r.first() else { continue };
+        db.exec("DELETE FROM taggings WHERE id = ?", &[(&id).into()])?;
+        tags.push(text(&r[1])?.to_string());
+        if let Some(into) = opt_text(&r[2])? {
+            taggings.push(into);
+        }
+    }
+    tags.sort();
+    tags.dedup();
+    for id in tags {
+        db.exec(
+            "DELETE FROM tags WHERE id = ?1 AND deleted_at IS NOT NULL AND changed_seq <= ?2
+               AND NOT EXISTS (SELECT 1 FROM taggings t WHERE t.owner_id = tags.owner_id AND t.tag_id = tags.id)",
+            &[id.into(), through.into()],
+        )?;
+    }
+    Ok(())
+}
+
+/// How long a change's row (seq, op id) is kept after its payload is pruned, so that an op re-sent by a client that
+/// never heard it was applied is still recognized: a year. An op re-sent later than that is applied again.
+pub const OP_ID_KEEP_MS: i64 = 365 * 24 * 60 * 60 * 1000;
+
+/// The upkeep both servers do after each applied op: [`prune`] changes older than `retention_ms` (collecting the
+/// deleted rows that frees), and delete pruned change rows older than [`OP_ID_KEEP_MS`] (or the retention, if
+/// longer), a batch each. The space's last change is always kept (it holds the seq).
+///
+/// # Errors
+/// On storage failure.
+pub fn upkeep(db: &impl Db, now: i64, retention_ms: i64) -> Result<(), Error> {
+    let before = now.saturating_sub(retention_ms);
+    prune(db, before, PRUNE_BATCH)?;
+    let forget = before.min(now.saturating_sub(OP_ID_KEEP_MS));
+    db.exec(
+        "DELETE FROM changes WHERE seq IN (SELECT seq FROM changes WHERE seq <= ? AND created_at < ?
+           AND seq < (SELECT MAX(seq) FROM changes) ORDER BY seq LIMIT ?)",
+        &[pruned_through(db)?.into(), forget.into(), (PRUNE_BATCH as u64).into()],
+    )
 }
 
 /// How much a client may be sent as a replay; past either bound it gets a [`reset`] (usually smaller: one row per
@@ -364,7 +543,7 @@ pub const REPLAY_LIMIT: ReplayLimit = ReplayLimit { changes: 10_000, bytes: 4 <<
 ///
 /// # Errors
 /// On storage failure.
-pub fn needs_reset(db: &impl Db, after: u64, last_op: Option<&str>, limit: ReplayLimit) -> Result<bool, String> {
+pub fn needs_reset(db: &impl Db, after: u64, last_op: Option<&str>, limit: ReplayLimit) -> Result<bool, Error> {
     if after > 0 {
         let at = db.query("SELECT op_id FROM changes WHERE seq = ?", &[after.into()])?;
         let Some(row) = at.first() else { return Ok(true) };
@@ -381,7 +560,7 @@ pub fn needs_reset(db: &impl Db, after: u64, last_op: Option<&str>, limit: Repla
         &[after.into(), (limit.changes + 1).into()],
     )?;
     let r = backlog.first().ok_or("no backlog row")?;
-    let n = |v| int(v).and_then(|n| u64::try_from(n).map_err(|e| e.to_string()));
+    let n = |v| int(v).and_then(|n| u64::try_from(n).map_err(|e| e.to_string().into()));
     Ok(n(&r[0])? > limit.changes || n(&r[1])? > limit.bytes)
 }
 
@@ -403,7 +582,7 @@ pub struct Reset {
 ///
 /// # Errors
 /// On storage failure.
-pub fn reset(db: &impl Db, owner: &str, pending: &[String]) -> Result<Reset, String> {
+pub fn reset(db: &impl Db, owner: &str, pending: &[String]) -> Result<Reset, Error> {
     let last = db.query("SELECT seq, op_id FROM changes ORDER BY seq DESC LIMIT 1", &[])?;
     let (seq, last_op) = match last.first() {
         Some(r) => (u64::try_from(int(&r[0])?).map_err(|e| e.to_string())?, Some(text(&r[1])?.to_string())),
@@ -434,15 +613,26 @@ pub fn reset(db: &impl Db, owner: &str, pending: &[String]) -> Result<Reset, Str
 ///
 /// # Errors
 /// On storage failure, or if an id belongs to another member.
-pub fn import(db: &impl Db, owner: &str, rows: &[Row], changes: &[Change]) -> Result<(), String> {
+pub fn import(db: &impl Db, owner: &str, rows: &[Row], changes: &[Change]) -> Result<(), Error> {
     join(db, owner, 0)?;
     let mut rows = rows.to_vec();
     rows.sort_by(|a, b| a.key().cmp(&b.key())); // tags before the taggings that reference them
+                                                // Each row's last change among `changes`, for `changed_seq` (0 if none: nothing can revert it).
+    let mut last: std::collections::HashMap<(&'static str, &str), u64> = std::collections::HashMap::new();
+    for c in changes {
+        for rc in &c.rows {
+            if let Some(k) = table_and_id(&rc.after) {
+                let e = last.entry(k).or_insert(0);
+                *e = (*e).max(c.seq);
+            }
+        }
+    }
     for r in &rows {
         if owner_of(db, r)?.is_some_and(|o| o != owner) {
-            return Err(format!("{:?} belongs to another member", r.key()));
+            return Err(format!("{:?} belongs to another member", r.key()).into());
         }
-        write_row(db, owner, r)?;
+        let seq = table_and_id(r).and_then(|k| last.get(&k).copied()).unwrap_or(0);
+        write_row(db, owner, r, seq)?;
     }
     changes.iter().try_for_each(|c| insert_change(db, owner, c, 0))
 }
@@ -454,7 +644,7 @@ pub fn import(db: &impl Db, owner: &str, rows: &[Row], changes: &[Change]) -> Re
 ///
 /// # Errors
 /// On storage failure.
-pub fn reassign_author(db: &impl Db, owner: &str, from: &str, to: &str, now: i64) -> Result<Option<Change>, String> {
+pub fn reassign_author(db: &impl Db, owner: &str, from: &str, to: &str, now: i64) -> Result<Option<Change>, Error> {
     let src = Rows { db, owner, err: RefCell::new(None) };
     let sql = format!("SELECT {COMMENT_COLS} FROM comments WHERE owner_id = ? AND author_id = ? ORDER BY id");
     let comments = src.list(&sql, &[owner.into(), from.into()], comment_row);
@@ -475,8 +665,8 @@ pub fn reassign_author(db: &impl Db, owner: &str, from: &str, to: &str, now: i64
         .collect();
     let change = Change { seq, op_id: format!("reassign-{from}-{seq}"), kind: "reassign".into(), rows };
     db.exec(
-        "UPDATE comments SET author_id = ? WHERE owner_id = ? AND author_id = ?",
-        &[to.into(), owner.into(), from.into()],
+        "UPDATE comments SET author_id = ?, changed_seq = ? WHERE owner_id = ? AND author_id = ?",
+        &[to.into(), seq.into(), owner.into(), from.into()],
     )?;
     insert_change(db, owner, &change, now)?;
     Ok(Some(change))
@@ -486,48 +676,53 @@ pub fn reassign_author(db: &impl Db, owner: &str, from: &str, to: &str, now: i64
 ///
 /// # Errors
 /// On storage failure.
-pub fn members(db: &impl Db) -> Result<Vec<String>, String> {
+pub fn members(db: &impl Db) -> Result<Vec<String>, Error> {
     db.query("SELECT owner_id FROM members ORDER BY owner_id", &[])?
         .iter()
         .map(|r| text(&r[0]).map(str::to_string))
         .collect()
 }
 
-fn join(db: &impl Db, owner: &str, now: i64) -> Result<(), String> {
+fn join(db: &impl Db, owner: &str, now: i64) -> Result<(), Error> {
     db.exec("INSERT OR IGNORE INTO members (owner_id, created_at) VALUES (?, ?)", &[owner.into(), now.into()])
 }
 
-fn insert_change(db: &impl Db, owner: &str, c: &Change, now: i64) -> Result<(), String> {
+fn insert_change(db: &impl Db, owner: &str, c: &Change, now: i64) -> Result<(), Error> {
     insert_payload(db, owner, c, serde_json::to_string(c).map_err(|e| e.to_string())?, now)
 }
 
-fn insert_payload(db: &impl Db, owner: &str, c: &Change, payload: String, now: i64) -> Result<(), String> {
+fn insert_payload(db: &impl Db, owner: &str, c: &Change, payload: String, now: i64) -> Result<(), Error> {
     db.exec(
         "INSERT INTO changes (seq, owner_id, op_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         &[c.seq.into(), owner.into(), (&c.op_id).into(), (&c.kind).into(), payload.into(), now.into()],
     )
 }
 
+/// The row's table and id (none for a palette, which is keyed by owner).
+fn table_and_id(row: &Row) -> Option<(&'static str, &str)> {
+    match row {
+        Row::Tag(t) => Some(("tags", &t.id)),
+        Row::Tagging(t) => Some(("taggings", &t.id)),
+        Row::Comment(c) => Some(("comments", &c.id)),
+        Row::Palette(_) => None,
+    }
+}
+
 /// The member owning the row's id, if it exists.
-fn owner_of(db: &impl Db, row: &Row) -> Result<Option<String>, String> {
-    let (table, id) = match row {
-        Row::Tag(t) => ("tags", &t.id),
-        Row::Tagging(t) => ("taggings", &t.id),
-        Row::Comment(c) => ("comments", &c.id),
-        Row::Palette(_) => return Ok(None), // keyed by owner
-    };
+fn owner_of(db: &impl Db, row: &Row) -> Result<Option<String>, Error> {
+    let Some((table, id)) = table_and_id(row) else { return Ok(None) };
     let r = db.query(&format!("SELECT owner_id FROM {table} WHERE id = ?"), &[id.into()])?;
     r.first().map(|r| text(&r[0]).map(str::to_string)).transpose()
 }
 
 /// Upsert a row of `owner` (whose id is known not to belong to another member).
-fn write_row(db: &impl Db, owner: &str, row: &Row) -> Result<(), String> {
+fn write_row(db: &impl Db, owner: &str, row: &Row, seq: u64) -> Result<(), Error> {
     match row {
         Row::Tag(t) => db.exec(
-            "INSERT INTO tags (id, owner_id, name, color, created_at, updated_at, deleted_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO tags (id, owner_id, name, color, created_at, updated_at, deleted_at, changed_seq)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, color = excluded.color,
-               updated_at = excluded.updated_at, deleted_at = excluded.deleted_at",
+               updated_at = excluded.updated_at, deleted_at = excluded.deleted_at, changed_seq = excluded.changed_seq",
             &[
                 (&t.id).into(),
                 owner.into(),
@@ -536,13 +731,15 @@ fn write_row(db: &impl Db, owner: &str, row: &Row) -> Result<(), String> {
                 t.created_at.into(),
                 t.updated_at.into(),
                 t.deleted_at.into(),
+                seq.into(),
             ],
         ),
         Row::Tagging(t) => db.exec(
-            "INSERT INTO taggings (id, owner_id, tag_id, text_id, start_ord, end_ord, created_at, deleted_at, merged_into)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO taggings (id, owner_id, tag_id, text_id, start_ord, end_ord, created_at, deleted_at, merged_into,
+               changed_seq)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET start_ord = excluded.start_ord, end_ord = excluded.end_ord,
-               deleted_at = excluded.deleted_at, merged_into = excluded.merged_into",
+               deleted_at = excluded.deleted_at, merged_into = excluded.merged_into, changed_seq = excluded.changed_seq",
             &[
                 (&t.id).into(),
                 owner.into(),
@@ -553,13 +750,15 @@ fn write_row(db: &impl Db, owner: &str, row: &Row) -> Result<(), String> {
                 t.created_at.into(),
                 t.deleted_at.into(),
                 t.merged_into.as_ref().into(),
+                seq.into(),
             ],
         ),
         Row::Comment(c) => db.exec(
-            "INSERT INTO comments (id, owner_id, tagging_id, body, created_at, edited_at, deleted_at, author_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO comments (id, owner_id, tagging_id, body, created_at, edited_at, deleted_at, author_id,
+               changed_seq)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET body = excluded.body, edited_at = excluded.edited_at,
-               deleted_at = excluded.deleted_at",
+               deleted_at = excluded.deleted_at, changed_seq = excluded.changed_seq",
             &[
                 (&c.id).into(),
                 owner.into(),
@@ -569,6 +768,7 @@ fn write_row(db: &impl Db, owner: &str, row: &Row) -> Result<(), String> {
                 c.edited_at.into(),
                 c.deleted_at.into(),
                 c.author.as_ref().into(),
+                seq.into(),
             ],
         ),
         Row::Palette(p) => db.exec(
@@ -579,40 +779,40 @@ fn write_row(db: &impl Db, owner: &str, row: &Row) -> Result<(), String> {
     }
 }
 
-fn parse_change(payload: &str) -> Result<Change, String> {
-    serde_json::from_str(payload).map_err(|e| format!("stored change: {e}"))
+fn parse_change(payload: &str) -> Result<Change, Error> {
+    serde_json::from_str(payload).map_err(|e| format!("stored change: {e}").into())
 }
 
-fn text(v: &Value) -> Result<&str, String> {
+fn text(v: &Value) -> Result<&str, Error> {
     match v {
         Value::Text(s) => Ok(s),
-        v => Err(format!("expected text, got {v:?}")),
+        v => Err(format!("expected text, got {v:?}").into()),
     }
 }
 
-fn opt_text(v: &Value) -> Result<Option<String>, String> {
+fn opt_text(v: &Value) -> Result<Option<String>, Error> {
     match v {
         Value::Null => Ok(None),
         v => text(v).map(|s| Some(s.to_string())),
     }
 }
 
-fn int(v: &Value) -> Result<i64, String> {
+fn int(v: &Value) -> Result<i64, Error> {
     match v {
         Value::Int(n) => Ok(*n),
-        v => Err(format!("expected an integer, got {v:?}")),
+        v => Err(format!("expected an integer, got {v:?}").into()),
     }
 }
 
-fn opt_int(v: &Value) -> Result<Option<i64>, String> {
+fn opt_int(v: &Value) -> Result<Option<i64>, Error> {
     match v {
         Value::Null => Ok(None),
         v => int(v).map(Some),
     }
 }
 
-fn ord(v: &Value) -> Result<u32, String> {
-    u32::try_from(int(v)?).map_err(|e| e.to_string())
+fn ord(v: &Value) -> Result<u32, Error> {
+    u32::try_from(int(v)?).map_err(|e| e.to_string().into())
 }
 
 /// `RowSource` over a [`Db`], scoped to one owner. The trait is infallible, so the first error is recorded and
@@ -620,14 +820,14 @@ fn ord(v: &Value) -> Result<u32, String> {
 struct Rows<'a, D: Db> {
     db: &'a D,
     owner: &'a str,
-    err: RefCell<Option<String>>,
+    err: RefCell<Option<Error>>,
 }
 
 const TAG_COLS: &str = "id, name, color, created_at, updated_at, deleted_at";
 const TAGGING_COLS: &str = "id, tag_id, text_id, start_ord, end_ord, created_at, deleted_at, merged_into";
 const COMMENT_COLS: &str = "id, tagging_id, body, created_at, edited_at, deleted_at, author_id";
 
-fn tag_row(r: &[Value]) -> Result<TagRow, String> {
+fn tag_row(r: &[Value]) -> Result<TagRow, Error> {
     Ok(TagRow {
         id: text(&r[0])?.to_string(),
         name: text(&r[1])?.to_string(),
@@ -638,7 +838,7 @@ fn tag_row(r: &[Value]) -> Result<TagRow, String> {
     })
 }
 
-fn tagging_row(r: &[Value]) -> Result<TaggingRow, String> {
+fn tagging_row(r: &[Value]) -> Result<TaggingRow, Error> {
     Ok(TaggingRow {
         id: text(&r[0])?.to_string(),
         tag: text(&r[1])?.to_string(),
@@ -651,7 +851,7 @@ fn tagging_row(r: &[Value]) -> Result<TaggingRow, String> {
     })
 }
 
-fn comment_row(r: &[Value]) -> Result<CommentRow, String> {
+fn comment_row(r: &[Value]) -> Result<CommentRow, Error> {
     Ok(CommentRow {
         id: text(&r[0])?.to_string(),
         tagging: text(&r[1])?.to_string(),
@@ -664,19 +864,19 @@ fn comment_row(r: &[Value]) -> Result<CommentRow, String> {
 }
 
 impl<D: Db> Rows<'_, D> {
-    fn ok<T: Default>(&self, r: Result<T, String>) -> T {
+    fn ok<T: Default>(&self, r: Result<T, Error>) -> T {
         r.unwrap_or_else(|e| {
             self.err.borrow_mut().get_or_insert(e);
             T::default()
         })
     }
 
-    fn list<T>(&self, sql: &str, params: &[Value], f: fn(&[Value]) -> Result<T, String>) -> Vec<T> {
+    fn list<T>(&self, sql: &str, params: &[Value], f: fn(&[Value]) -> Result<T, Error>) -> Vec<T> {
         let r = self.db.query(sql, params).and_then(|rows| rows.iter().map(|r| f(r)).collect());
         self.ok(r)
     }
 
-    fn one<T>(&self, sql: &str, params: &[Value], f: fn(&[Value]) -> Result<T, String>) -> Option<T> {
+    fn one<T>(&self, sql: &str, params: &[Value], f: fn(&[Value]) -> Result<T, Error>) -> Option<T> {
         self.list(sql, params, f).into_iter().next()
     }
 }
@@ -744,7 +944,7 @@ impl<D: Db> RowSource for Rows<'_, D> {
 ///
 /// # Errors
 /// On storage failure.
-pub fn export(db: &impl Db, owner: &str) -> Result<Vec<Row>, String> {
+pub fn export(db: &impl Db, owner: &str) -> Result<Vec<Row>, Error> {
     let src = Rows { db, owner, err: RefCell::new(None) };
     let tags = src.list(
         &format!("SELECT {TAG_COLS} FROM tags WHERE owner_id = ? AND deleted_at IS NULL ORDER BY created_at, id"),
@@ -793,9 +993,9 @@ pub fn export(db: &impl Db, owner: &str) -> Result<Vec<Row>, String> {
 ///
 /// # Errors
 /// On storage failure (ops that are invalid here are skipped).
-pub fn merge(db: &impl Db, owner: &str, from: &str, rows: &[Row], now: i64) -> Result<Vec<Change>, String> {
+pub fn merge(db: &impl Db, owner: &str, from: &str, rows: &[Row], now: i64) -> Result<Vec<Change>, Error> {
     let mut out = vec![];
-    let mut run = |intent: Intent, key: &str| -> Result<Option<Change>, String> {
+    let mut run = |intent: Intent, key: &str| -> Result<Option<Change>, Error> {
         let op = Op { op_id: format!("merge-{from}-{key}"), intent };
         match apply(db, owner, &op, now) {
             Ok(a) if !a.duplicate => {
@@ -887,9 +1087,22 @@ pub fn merge(db: &impl Db, owner: &str, from: &str, rows: &[Row], now: i64) -> R
 }
 
 #[cfg(feature = "rusqlite")]
+pub use sqlite::err as sqlite_error;
+
+#[cfg(feature = "rusqlite")]
 mod sqlite {
-    use super::{Db, Value};
+    use super::{Db, Error, Value};
     use rusqlite::types::{Value as V, ValueRef};
+
+    /// `rusqlite`'s error as an [`Error`], constraint failures told apart.
+    #[must_use]
+    #[allow(clippy::needless_pass_by_value)] // for `map_err(err)`
+    pub fn err(e: rusqlite::Error) -> Error {
+        match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::ConstraintViolation) => Error::Constraint(e.to_string()),
+            _ => Error::Storage(e.to_string()),
+        }
+    }
 
     fn bind(params: &[Value]) -> Vec<V> {
         params
@@ -903,13 +1116,13 @@ mod sqlite {
     }
 
     impl Db for rusqlite::Connection {
-        fn exec(&self, sql: &str, params: &[Value]) -> Result<(), String> {
-            let mut stmt = self.prepare_cached(sql).map_err(|e| e.to_string())?;
-            stmt.execute(rusqlite::params_from_iter(bind(params))).map(|_| ()).map_err(|e| e.to_string())
+        fn exec(&self, sql: &str, params: &[Value]) -> Result<(), Error> {
+            let mut stmt = self.prepare_cached(sql).map_err(err)?;
+            stmt.execute(rusqlite::params_from_iter(bind(params))).map(|_| ()).map_err(err)
         }
 
-        fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, String> {
-            let mut stmt = self.prepare_cached(sql).map_err(|e| e.to_string())?;
+        fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Error> {
+            let mut stmt = self.prepare_cached(sql).map_err(err)?;
             let n = stmt.column_count();
             let rows = stmt
                 .query_map(rusqlite::params_from_iter(bind(params)), |r| {
@@ -930,8 +1143,8 @@ mod sqlite {
                         })
                         .collect()
                 })
-                .map_err(|e| e.to_string())?;
-            rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+                .map_err(err)?;
+            rows.collect::<Result<_, _>>().map_err(err)
         }
     }
 }

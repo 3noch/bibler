@@ -16,7 +16,8 @@
 //!                                                  changes after `after` were pruned, or the space has a different
 //!                                                  change at `after` or none): the whole state at seq n;
 //!                                                  `applied` = which of `pending` are already in it
-//!         {"type":"ready","seq":n,"build":..,"client":..}   replay finished
+//!         {"type":"ready","seq":n,"pruned_through":n,"build":..,"client":..}   replay finished (deleted rows
+//!                                                  last written at or before `pruned_through` can be dropped)
 //!         {"type":"ack","op_id":..,"seq":n}        op applied (its change arrives as a `change` message, unless
 //!                                                  it was applied long ago: seq <= the client's, change pruned)
 //!         {"type":"reject","op_id":..,"code":..,"message":..}   op refused for good (the client drops it); it had
@@ -103,6 +104,9 @@ pub enum ServerMsg<'a> {
     /// (`crate::client_version`; none in dev, where Vite serves the client).
     Ready {
         seq: u64,
+        /// The space's last pruned seq (`space::pruned_through`): the client may drop the deleted rows whose last
+        /// change is at or before it, as the server did (`space` module docs, "Collection").
+        pruned_through: u64,
         build: &'a crate::Build,
         #[serde(skip_serializing_if = "Option::is_none")]
         client: Option<&'a str>,

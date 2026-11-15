@@ -100,6 +100,183 @@ pub fn sign_in(current: Option<&str>, anonymous: bool, existing: Option<&str>) -
     }
 }
 
+// ---- the flows both servers run, over the accounts database (`AccountsDb`) ----
+
+use crate::groups::AccountsDb;
+use crate::session::{random_hex, token_hash};
+use space::{Error, Value};
+
+fn text_at(rows: &[Vec<Value>]) -> Option<String> {
+    match rows.first().and_then(|r| r.first()) {
+        Some(Value::Text(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// The owner of the session whose cookie holds `token`, if it hasn't expired.
+///
+/// # Errors
+/// On storage failure.
+pub async fn session_owner(db: &impl AccountsDb, token: Option<&str>, now: i64) -> Result<Option<String>, Error> {
+    let Some(token) = token else { return Ok(None) };
+    let expired = now.saturating_sub(SESSION_MAX_AGE_MS);
+    Ok(text_at(&db.query(SESSION_OWNER, vec![token_hash(token).into(), expired.into()]).await?))
+}
+
+/// The identity `owner` signs in with, or `None` for an anonymous owner.
+///
+/// # Errors
+/// On storage failure.
+pub async fn owner_identity(db: &impl AccountsDb, owner: &str) -> Result<Option<Identity>, Error> {
+    let rows = db.query(OWNER_IDENTITY, vec![owner.into()]).await?;
+    let Some(r) = rows.first() else { return Ok(None) };
+    let opt = |v: &Value| match v {
+        Value::Text(s) => Some(s.clone()),
+        _ => None,
+    };
+    let (Some(provider), Some(subject)) = (opt(&r[0]), opt(&r[1])) else {
+        return Err(Error::Storage("an identity without provider or subject".into()));
+    };
+    Ok(Some(Identity { provider, subject, email: opt(&r[2]), name: opt(&r[3]) }))
+}
+
+/// A session: its owner, their account (`None` while anonymous), and the token for the cookie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    pub owner: String,
+    pub account: Option<Identity>,
+    pub token: String,
+}
+
+/// `POST /api/session`: the session whose cookie holds `token`, renewed if due (send its cookie again, so only
+/// sessions nobody uses expire), or else a new anonymous owner with a new session.
+///
+/// # Errors
+/// On storage failure.
+pub async fn open_session(db: &impl AccountsDb, token: Option<&str>, now: i64) -> Result<Session, Error> {
+    if let (Some(owner), Some(token)) = (session_owner(db, token, now).await?, token) {
+        let due = now.saturating_sub(SESSION_RENEW_MS);
+        db.exec(RENEW_SESSION, vec![now.into(), token_hash(token).into(), due.into()]).await?;
+        let account = owner_identity(db, &owner).await?;
+        return Ok(Session { owner, account, token: token.to_string() });
+    }
+    let owner = random_hex(16)?;
+    db.exec(CREATE_OWNER, vec![owner.as_str().into(), now.into()]).await?;
+    let token = new_session(db, &owner, now).await?;
+    Ok(Session { owner, account: None, token })
+}
+
+/// A new session for `owner` (deleting a few expired ones first); returns its token.
+async fn new_session(db: &impl AccountsDb, owner: &str, now: i64) -> Result<String, Error> {
+    let expired = now.saturating_sub(SESSION_MAX_AGE_MS);
+    db.exec(PRUNE_SESSIONS, vec![expired.into(), i64::from(SESSION_PRUNE_BATCH).into()]).await?;
+    let token = random_hex(32)?;
+    db.exec(CREATE_SESSION, vec![token_hash(&token).into(), owner.into(), now.into()]).await?;
+    Ok(token)
+}
+
+/// `POST /api/logout`: end the session whose cookie holds `token`.
+///
+/// # Errors
+/// On storage failure.
+pub async fn logout(db: &impl AccountsDb, token: Option<&str>) -> Result<(), Error> {
+    match token {
+        Some(t) => db.exec(DELETE_SESSION, vec![token_hash(t).into()]).await,
+        None => Ok(()),
+    }
+}
+
+/// What signing in needs from the spaces (Durable Objects, or the self-hosted store and hub).
+#[allow(async_fn_in_trait)] // implemented per server; the server checks `Send` on its concrete type
+pub trait Spaces {
+    /// Copy anonymous owner `from`'s live data (their personal space) into account `into`'s personal space
+    /// (`space::export` + `space::merge`, sending the new changes to `into`'s sockets). Returns how many changes.
+    ///
+    /// # Errors
+    /// On storage failure.
+    async fn merge(&self, from: &str, into: &str, now: i64) -> Result<usize, Error>;
+    /// Make `to` the author of `from`'s comments in group `space` (`space::reassign_author`, sent to its sockets),
+    /// then close `from`'s sockets there.
+    ///
+    /// # Errors
+    /// On storage failure.
+    async fn reassign(&self, space: &str, from: &str, to: &str, now: i64) -> Result<(), Error>;
+}
+
+/// Sign in with `identity` from the session whose cookie holds `token` (`sign_in` decides the account; an anonymous
+/// owner merged into an existing account brings its personal data, its groups and its comments in them), and open
+/// a new session for the account (the old one is deleted: no session fixation). Returns the new token.
+///
+/// # Errors
+/// On storage failure.
+pub async fn sign_in_with(
+    db: &impl AccountsDb,
+    spaces: &impl Spaces,
+    token: Option<&str>,
+    identity: &Identity,
+    now: i64,
+) -> Result<String, Error> {
+    let current = session_owner(db, token, now).await?;
+    let anonymous = match &current {
+        Some(c) => owner_identity(db, c).await?.is_none(),
+        None => false,
+    };
+    // Two first sign-ins of one identity at once (two tabs) both see no account; the second's insert breaks the
+    // identity's key, and deciding again finds the first's account.
+    let mut tries = 0;
+    let owner = loop {
+        tries += 1;
+        let existing = text_at(
+            &db.query(IDENTITY_OWNER, vec![identity.provider.as_str().into(), identity.subject.as_str().into()])
+                .await?,
+        );
+        let decided = match sign_in(current.as_deref(), anonymous, existing.as_deref()) {
+            SignIn::Existing { owner, merge_from } => {
+                if let Some(from) = merge_from {
+                    spaces.merge(&from, &owner, now).await?;
+                    carry_groups(db, spaces, &from, &owner, now).await?;
+                }
+                Ok(owner)
+            }
+            SignIn::Link(owner) => add_identity(db, identity, &owner, now).await.map(|()| owner),
+            SignIn::New => {
+                let owner = random_hex(16)?;
+                db.exec(CREATE_OWNER, vec![owner.as_str().into(), now.into()]).await?;
+                add_identity(db, identity, &owner, now).await.map(|()| owner)
+            }
+        };
+        match decided {
+            Err(Error::Constraint(_)) if tries < 2 => {}
+            other => break other?,
+        }
+    };
+    logout(db, token).await?;
+    new_session(db, &owner, now).await
+}
+
+async fn add_identity(db: &impl AccountsDb, id: &Identity, owner: &str, now: i64) -> Result<(), Error> {
+    let opt = |s: &Option<String>| Value::from(s.as_deref());
+    let params = vec![
+        id.provider.as_str().into(),
+        id.subject.as_str().into(),
+        owner.into(),
+        opt(&id.email),
+        opt(&id.name),
+        now.into(),
+    ];
+    db.exec(ADD_IDENTITY, params).await
+}
+
+/// The anonymous owner `from`, merged into account `to`, may have joined (or created) groups: its comments there
+/// become `to`'s (so they stay editable), its sockets there are closed, then its memberships move to `to`.
+async fn carry_groups(db: &impl AccountsDb, spaces: &impl Spaces, from: &str, to: &str, now: i64) -> Result<(), Error> {
+    for space in crate::groups::spaces_of(db, from).await? {
+        spaces.reassign(&space, from, to, now).await?;
+    }
+    crate::groups::move_memberships(db, from, to, now).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,18 +1,17 @@
 //! Sessions and the sync WebSocket (protocol: `api::protocol`; session rules: `api::session`).
 
 use crate::hub::{Event, Hub};
-use crate::store::{Identity, Store};
+use crate::store::Store;
 use crate::texts::Texts;
 use api::groups::Role;
-use api::protocol::{ClientMsg, ServerMsg, MAX_FRAME, MAX_HELLO_PENDING, REPLAY_PAGE};
-use api::session::{random_hex, token_hash};
+use api::protocol::{ServerMsg, MAX_FRAME};
+use api::sync::{Answer, First, Hello, Next};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::{SinkExt, StreamExt};
-use space::ApplyError;
 use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -56,17 +55,22 @@ pub(crate) fn same_origin(st: &AppState, headers: &HeaderMap) -> bool {
     api::session::same_origin(origin, host)
 }
 
-pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
-    tokio::task::spawn_blocking(f).await.map_err(|e| e.to_string())
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, space::Error> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| space::Error::Storage(e.to_string()))
 }
 
 pub(crate) async fn owner_of(st: &Arc<AppState>, headers: &HeaderMap) -> Option<String> {
-    let hash = token_hash(&session_token(headers)?);
-    let store = st.store.clone();
-    blocking(move || store.session_owner(&hash, now_ms())).await.ok()?.ok()?
+    let db = crate::groups::Accounts(st.store.clone());
+    match api::accounts::session_owner(&db, session_token(headers).as_deref(), now_ms()).await {
+        Ok(owner) => owner,
+        Err(e) => {
+            tracing::error!("session: {e}");
+            None
+        }
+    }
 }
 
-pub(crate) fn internal(e: &str) -> Response {
+pub(crate) fn internal(e: &(impl std::fmt::Display + ?Sized)) -> Response {
     tracing::error!("{e}");
     (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
 }
@@ -76,50 +80,21 @@ pub(crate) fn new_session_cookie(st: &AppState, token: &str) -> String {
     api::session::session_cookie(token, st.secure_cookies)
 }
 
-/// What `POST /api/session` returns.
-fn session_json(st: &AppState, owner: &str, account: Option<&Identity>) -> Json<serde_json::Value> {
-    let providers: &[&str] = if st.google.is_some() { &["google"] } else { &[] };
-    Json(api::session::session_json(owner, account, providers))
-}
-
 /// `POST /api/session`: the current owner and its account (`null` while anonymous), creating an anonymous owner
-/// (and its cookie) if needed. `providers` lists the configured sign-in methods.
+/// (and its cookie) if needed (`api::accounts::open_session`). `providers` lists the configured sign-in methods.
 pub async fn session(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if !same_origin(&st, &headers) {
         return (StatusCode::FORBIDDEN, "cross-origin").into_response();
     }
-    if let Some(owner) = owner_of(&st, &headers).await {
-        // In use: renew it (server side, and the cookie), so only sessions nobody uses expire.
-        let token = session_token(&headers).unwrap_or_default();
-        let (store, o, h) = (st.store.clone(), owner.clone(), token_hash(&token));
-        let account = blocking(move || {
-            store.renew_session(&h, now_ms())?;
-            store.owner_identity(&o)
-        })
-        .await;
-        return match account {
-            Ok(Ok(account)) => {
-                let cookie = [(header::SET_COOKIE, new_session_cookie(&st, &token))];
-                (cookie, session_json(&st, &owner, account.as_ref())).into_response()
-            }
-            Ok(Err(e)) | Err(e) => internal(&e),
-        };
+    let db = crate::groups::Accounts(st.store.clone());
+    match api::accounts::open_session(&db, session_token(&headers).as_deref(), now_ms()).await {
+        Ok(s) => {
+            let providers: &[&str] = if st.google.is_some() { &["google"] } else { &[] };
+            let body = Json(api::session::session_json(&s.owner, s.account.as_ref(), providers));
+            ([(header::SET_COOKIE, new_session_cookie(&st, &s.token))], body).into_response()
+        }
+        Err(e) => internal(&e),
     }
-    let (owner, token) = match (random_hex(16), random_hex(32)) {
-        (Ok(o), Ok(t)) => (o, t),
-        (Err(e), _) | (_, Err(e)) => return internal(&e),
-    };
-    let (store, o, h) = (st.store.clone(), owner.clone(), token_hash(&token));
-    let created = blocking(move || {
-        let now = now_ms();
-        store.create_owner(&o, now)?;
-        store.create_session(&h, &o, now)
-    })
-    .await;
-    if let Err(e) | Ok(Err(e)) = created {
-        return internal(&e);
-    }
-    ([(header::SET_COOKIE, new_session_cookie(&st, &token))], session_json(&st, &owner, None)).into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -178,8 +153,8 @@ async fn client_version(st: &AppState) -> Option<String> {
 /// history here (if the client `wants` it: `ClientMsg::Hello`). Returns whether the owner is an account, or `None`
 /// if the socket should close.
 async fn send_history(st: &AppState, space: &str, owner: &str, wants: bool, tx: &mut Tx) -> Option<bool> {
-    let (store, o) = (st.store.clone(), owner.to_string());
-    if !matches!(blocking(move || store.owner_identity(&o)).await, Ok(Ok(Some(_)))) {
+    let db = crate::groups::Accounts(st.store.clone());
+    if !matches!(api::accounts::owner_identity(&db, owner).await, Ok(Some(_))) {
         return Some(false);
     }
     if !wants {
@@ -214,85 +189,25 @@ async fn pong(st: &AppState, tx: &mut Tx) -> bool {
     send(tx, &ServerMsg::Pong { client: client_version(st).await.as_deref() }).await
 }
 
-/// Send the space's stored changes after `*last` (up to `until`, if given), advancing `*last`.
-async fn send_since(st: &Arc<AppState>, space: &str, tx: &mut Tx, last: &mut u64, until: Option<u64>) -> bool {
-    loop {
-        let (store, o, after) = (st.store.clone(), space.to_string(), *last);
-        let page = match blocking(move || store.changes_since(&o, after, REPLAY_PAGE)).await {
-            Ok(Ok(p)) => p,
-            Ok(Err(e)) | Err(e) => {
-                tracing::error!("replay: {e}");
-                return false;
-            }
-        };
-        for c in &page {
-            if until.is_some_and(|u| c.seq > u) {
-                return true;
-            }
-            if !send(tx, &ServerMsg::Change { change: c }).await {
-                return false;
-            }
-            *last = c.seq;
-        }
-        if page.len() < REPLAY_PAGE {
-            return true;
-        }
-    }
-}
-
-/// If the client at `*last` can't be replayed to (`space::needs_reset`), send the whole state instead, advancing
-/// `*last`. False if the socket should close.
-async fn reset_if_needed(
-    st: &Arc<AppState>,
-    space: &str,
-    tx: &mut Tx,
-    last: &mut u64,
-    last_op: Option<String>,
-    pending: &[String],
-) -> bool {
-    let (store, s, after, pending) = (st.store.clone(), space.to_string(), *last, pending.to_vec());
-    match blocking(move || store.catch_up(&s, after, last_op.as_deref(), &pending)).await {
-        Ok(Ok(None)) => true,
-        Ok(Ok(Some(reset))) => {
-            *last = reset.seq;
-            send(tx, &ServerMsg::reset(&reset)).await
-        }
-        Ok(Err(e)) | Err(e) => {
-            tracing::error!("catch up: {e}");
-            false
-        }
-    }
-}
-
-/// What a socket's `hello` said.
-struct Hello {
-    after: u64,
-    last_op: Option<String>,
-    pending: Vec<String>,
-    history: bool,
-}
-
 /// Wait for the socket's `hello`, answering pings meanwhile. `None`: the socket should close (it said something
 /// else, went away, or is too old: then it was told `outdated`).
 async fn hello(st: &AppState, rx: &mut Rx, tx: &mut Tx) -> Option<Hello> {
     loop {
         match rx.next().await {
-            Some(Ok(Message::Text(t))) => match serde_json::from_str::<ClientMsg>(&t) {
-                Ok(ClientMsg::Hello { protocol, .. }) if protocol < st.min_client_protocol => {
-                    let client = client_version(st).await;
-                    let _ = send(tx, &ServerMsg::Outdated { client: client.as_deref() }).await;
-                    return None;
-                }
-                Ok(ClientMsg::Hello { after, last_op, pending, history, .. }) => {
-                    return Some(Hello { after, last_op, pending, history });
-                }
-                Ok(ClientMsg::Ping) => {
+            Some(Ok(Message::Text(t))) => match api::sync::first(&t, st.min_client_protocol) {
+                First::Hello(h) => return Some(h),
+                First::Ping => {
                     if !pong(st, tx).await {
                         return None;
                     }
                 }
-                _ => {
-                    let _ = send(tx, &ServerMsg::Error { message: "expected hello" }).await;
+                First::Outdated => {
+                    let client = client_version(st).await;
+                    let _ = send(tx, &ServerMsg::Outdated { client: client.as_deref() }).await;
+                    return None;
+                }
+                First::Close(message) => {
+                    let _ = send(tx, &ServerMsg::Error { message }).await;
                     return None;
                 }
             },
@@ -320,30 +235,24 @@ async fn run_socket(socket: WebSocket, st: Arc<AppState>, owner: String, space: 
         }
     };
     // A socket that never says hello is not held open.
-    let said = tokio::time::timeout(HELLO_TIMEOUT, hello(&st, &mut rx, &mut tx)).await;
-    let Ok(Some(Hello { after: mut last, last_op, mut pending, history: wants_history })) = said else {
-        return;
-    };
-    pending.truncate(MAX_HELLO_PENDING);
-    if !reset_if_needed(&st, &space, &mut tx, &mut last, last_op, &pending).await {
-        return;
-    }
-    if !send_since(&st, &space, &mut tx, &mut last, None).await {
-        // The replay reads page by page while other sockets' ops keep pruning: if its next changes were pruned
-        // meanwhile, a reset carries on from there (rather than closing, for a reset on reconnecting).
-        let before = last;
-        // (No `last_op`: the changes up to `last` came from here just now.)
-        if !reset_if_needed(&st, &space, &mut tx, &mut last, None, &pending).await
-            || last == before
-            || !send_since(&st, &space, &mut tx, &mut last, None).await
-        {
+    let Ok(Some(said)) = tokio::time::timeout(HELLO_TIMEOUT, hello(&st, &mut rx, &mut tx)).await else { return };
+    let client = client_version(&st).await;
+    let (store, s) = (st.store.clone(), space.clone());
+    let wants_history = said.history;
+    let mut last = match blocking(move || store.catch_up(&s, &said, client.as_deref())).await {
+        Ok(Ok((frames, seq))) => {
+            for f in frames {
+                if tx.send(Message::Text(f.into())).await.is_err() {
+                    return;
+                }
+            }
+            seq
+        }
+        Ok(Err(e)) | Err(e) => {
+            tracing::error!("catch up: {e}");
             return;
         }
-    }
-    let client = client_version(&st).await;
-    if !send(&mut tx, &ServerMsg::Ready { seq: last, build: api::build(), client: client.as_deref() }).await {
-        return;
-    }
+    };
     let Some(account) = send_history(&st, &space, &owner, wants_history, &mut tx).await else { return };
     // Pings find connections that went away without closing (a phone that lost its network): browsers answer them
     // by themselves, and a socket that has said nothing for IDLE_TIMEOUT is closed.
@@ -360,7 +269,7 @@ async fn run_socket(socket: WebSocket, st: Arc<AppState>, owner: String, space: 
                 heard = tokio::time::Instant::now();
                 match msg {
                     Some(Ok(Message::Text(t))) => {
-                        if !handle_op(&st, &space, &owner, role, account, &mut tx, &t).await {
+                        if !handle(&st, &space, &owner, role, account, &mut tx, &t).await {
                             return;
                         }
                     }
@@ -387,13 +296,9 @@ async fn run_socket(socket: WebSocket, st: Arc<AppState>, owner: String, space: 
                     }
                     last = c.seq;
                 }
-                // A gap (should not happen; publishes are ordered): fill it from the store.
-                Ok(Event::Change(c)) => {
-                    if !send_since(&st, &space, &mut tx, &mut last, Some(c.seq)).await {
-                        return;
-                    }
-                }
-                Err(RecvError::Lagged(_)) => {
+                // A gap (publishes are ordered, so it should not happen) or a lagging socket: the client reconnects
+                // and replays from its seq.
+                Ok(Event::Change(_)) | Err(RecvError::Lagged(_)) => {
                     let _ = send(&mut tx, &ServerMsg::Error { message: "lagged; reconnect" }).await;
                     return;
                 }
@@ -403,8 +308,8 @@ async fn run_socket(socket: WebSocket, st: Arc<AppState>, owner: String, space: 
     }
 }
 
-/// Handle one client message after `ready`. Returns false if the socket should close.
-async fn handle_op(
+/// Handle one client message after `ready` (`api::sync`). Returns false if the socket should close.
+async fn handle(
     st: &Arc<AppState>,
     space: &str,
     owner: &str,
@@ -413,41 +318,30 @@ async fn handle_op(
     tx: &mut Tx,
     text: &str,
 ) -> bool {
-    let op = match serde_json::from_str::<ClientMsg>(text) {
-        Ok(ClientMsg::Op { op }) => op,
-        Ok(ClientMsg::Ping) => return pong(st, tx).await,
-        Ok(ClientMsg::History { entries }) => {
+    let op = match api::sync::next(text) {
+        Next::Op(op) => op,
+        Next::Ping => return pong(st, tx).await,
+        Next::History(entries) => {
             put_history(st, space, owner, account, entries).await;
             return true;
         }
-        Ok(ClientMsg::Hello { .. }) | Err(_) => {
-            let _ = send(tx, &ServerMsg::Error { message: "expected an op" }).await;
+        Next::Close(message) => {
+            let _ = send(tx, &ServerMsg::Error { message }).await;
             return false;
         }
     };
-    if !role.can_write() {
-        let message = "you can view this group but not change it".into();
-        return send(tx, &ServerMsg::Reject { op_id: &op.op_id, code: "read_only", message }).await;
-    }
-    if let Err((code, message)) = api::check::check_op(&st.texts, &op) {
-        return send(tx, &ServerMsg::Reject { op_id: &op.op_id, code, message }).await;
-    }
-    let (store, s, o, mut op2, now) = (st.store.clone(), space.to_string(), owner.to_string(), op.clone(), now_ms());
-    api::check::clamp_time(&mut op2, now);
-    match blocking(move || store.apply(&s, &o, &op2, now)).await {
-        Ok(Ok(applied)) => send(tx, &ServerMsg::Ack { op_id: &op.op_id, seq: applied.change.seq }).await,
-        Ok(Err(ApplyError::Op(e))) => {
-            send(tx, &ServerMsg::Reject { op_id: &op.op_id, code: e.code(), message: e.to_string() }).await
-        }
-        Ok(Err(ApplyError::Refused(code))) => {
-            let message = space::refused_message(code).into();
-            send(tx, &ServerMsg::Reject { op_id: &op.op_id, code, message }).await
-        }
-        // Not the op's fault (storage failed): a reject would make the client drop it for good, so close instead;
-        // the client reconnects and re-sends it (ops are idempotent).
-        Ok(Err(ApplyError::Internal(e))) | Err(e) => {
+    let now = now_ms();
+    let op2 = match api::sync::admit(&st.texts, role.can_write(), &op, now) {
+        Ok(op) => op,
+        Err(reject) => return tx.send(Message::Text(reject.into())).await.is_ok(),
+    };
+    let (store, s, o) = (st.store.clone(), space.to_string(), owner.to_string());
+    let result = blocking(move || store.apply(&s, &o, &op2, now)).await.unwrap_or_else(|e| Err(e.into()));
+    match api::sync::answer(&op.op_id, &result) {
+        Answer::Send(frame) => tx.send(Message::Text(frame.into())).await.is_ok(),
+        Answer::Close(message, e) => {
             tracing::error!("apply {}: {e}", op.op_id);
-            let _ = send(tx, &ServerMsg::Error { message: "storage error; reconnect" }).await;
+            let _ = send(tx, &ServerMsg::Error { message }).await;
             false
         }
     }

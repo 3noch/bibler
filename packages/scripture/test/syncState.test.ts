@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { effect, MemRows, OpError, type Change, type OpIntent, type Row } from "../src/ops.ts";
-import { PROTOCOL, SyncState, type ClientMsg, type ServerMsg } from "../src/syncState.ts";
+import { collect, PROTOCOL, SyncState, type ClientMsg, type ServerMsg } from "../src/syncState.ts";
 
 const K = "kjv-1769-v1";
 
@@ -30,7 +30,7 @@ class FakeServer {
         const last_op = this.log.at(-1)?.op_id ?? null;
         conn.down.push({ type: "reset", seq: this.log.length, last_op, rows: this.rows.allRows(), changes: [], applied });
       } else for (const c of this.log) if (c.seq > m.after) conn.down.push({ type: "change", change: c });
-      conn.down.push({ type: "ready", seq: this.log.length });
+      conn.down.push({ type: "ready", seq: this.log.length, pruned_through: this.prunedThrough });
       conn.live = true;
       return;
     }
@@ -523,4 +523,74 @@ test("sync: a replay is applied in one go at ready (no rebuild or notice per cha
   assert.ok(notified <= 3, `${notified} notices`);
   assert.deepEqual(dump(reader.view), dump(server.rows));
   assert.equal(reader.pending.length, 0);
+});
+
+test("collect: drops deleted rows whose change is pruned and that nothing refers to", () => {
+  const tagging = (id: string, over: Partial<Row> = {}) =>
+    ({ table: "tagging", id, tag: "T", text_id: K, start: 1, end: 2, created_at: 0, deleted_at: 5, merged_into: null, ...over }) as Row;
+  const rows = new MemRows([
+    { table: "tag", id: "T", name: "T", color: "#000", created_at: 0, updated_at: 0, deleted_at: null },
+    { table: "tag", id: "D", name: "D", color: "#000", created_at: 0, updated_at: 0, deleted_at: 5 },
+    tagging("live", { deleted_at: null }),
+    tagging("erased"),
+    tagging("recent"), // its last change isn't pruned yet
+    tagging("hasComment", { tag: "D" }), // keeps the deleted tag D too
+    tagging("leaf", { merged_into: "mid" }),
+    tagging("mid", { merged_into: "live" }), // freed once `leaf` goes
+    tagging("dOld", { tag: "D" }),
+    { table: "comment", id: "c1", tagging: "hasComment", body: "x", created_at: 0, edited_at: null, deleted_at: null },
+    { table: "comment", id: "c2", tagging: "erased", body: "x", created_at: 0, edited_at: null, deleted_at: 5 },
+  ] as Row[]);
+  const dead = new Map<string, number>([
+    ["tag:D", 3], ["tagging:erased", 2], ["tagging:recent", 9], ["tagging:hasComment", 2], ["tagging:leaf", 2],
+    ["tagging:mid", 2], ["tagging:dOld", 3], ["comment:c2", 2],
+  ]);
+  assert.equal(collect(rows, dead, 4), 5);
+  assert.deepEqual([...rows.taggings.keys()].sort(), ["hasComment", "live", "recent"]);
+  assert.deepEqual([...rows.comments.keys()], ["c1"]);
+  assert.deepEqual([...rows.tags.keys()].sort(), ["D", "T"]);
+  assert.deepEqual([...dead.keys()].sort(), ["tag:D", "tagging:hasComment", "tagging:recent"]);
+});
+
+test("sync: at ready the client drops what the server collected; a snapshot keeps each tombstone's seq", () => {
+  const server = new FakeServer();
+  const a = client();
+  const conn = server.connect(a);
+  conn.flush();
+  a.submit([createTag("T", "Grace")]);
+  a.submit([paint("T", 10, 20, "g1")]);
+  a.submit([{ kind: "erase", tag: "T", text_id: K, start: 10, end: 20, split_id: null, now: 3 }]);
+  conn.flush();
+  assert.equal(a.base.taggings.get("g1")?.deleted_at, 3);
+  const snap = a.snapshot();
+  assert.deepEqual(snap.dead, [["tagging:g1", 3]]);
+  const b = new SyncState("owner", newId, now, snap);
+  server.prunedThrough = 2; // the erase (seq 3) is still revertible
+  const again = server.connect(b);
+  again.flush();
+  assert.ok(b.base.taggings.has("g1"));
+  conn.close();
+  server.prunedThrough = 3;
+  server.rows.taggings.delete("g1"); // as the server's own collection did
+  const third = server.connect(b);
+  third.flush();
+  assert.equal(b.base.taggings.has("g1"), false);
+  converged(server, b);
+});
+
+test("sync: rows from a reset or an older snapshot count as last written at its seq (collected late, never early)", () => {
+  const gone = { table: "tagging", id: "g", tag: "T", text_id: K, start: 1, end: 2, created_at: 0, deleted_at: 1, merged_into: null } as Row;
+  const tag = { table: "tag", id: "T", name: "T", color: "#000", created_at: 0, updated_at: 0, deleted_at: null } as Row;
+  const a = client();
+  a.connected(() => {});
+  a.receive({ type: "reset", seq: 5, rows: [tag, gone], changes: [] });
+  a.receive({ type: "ready", seq: 5, pruned_through: 4 });
+  assert.ok(a.base.taggings.has("g"));
+  const old = { owner: "owner", seq: 5, rows: [tag, gone], changes: [], pending: [], undo: [], redo: [] };
+  const b = new SyncState("owner", newId, now, old);
+  b.connected(() => {});
+  b.receive({ type: "ready", seq: 5, pruned_through: 4 });
+  assert.ok(b.base.taggings.has("g"));
+  b.receive({ type: "ready", seq: 5, pruned_through: 5 });
+  assert.equal(b.base.taggings.has("g"), false);
 });

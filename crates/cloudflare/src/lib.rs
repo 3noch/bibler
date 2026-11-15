@@ -18,10 +18,10 @@ mod object;
 mod texts;
 
 use ::space::Value;
-use api::accounts::{self as sql, Identity, SignIn};
+use api::accounts::{self as sql, Identity};
 use api::google::{self, Google, TokenResponse};
 use api::groups;
-use api::session::{self, random_hex, token_hash};
+use api::session;
 use object::now_ms;
 use wasm_bindgen::JsValue;
 use worker::{event, Context, D1Database, Env, Fetch, Headers, Method, Request, RequestInit, Response, Result, Stub};
@@ -111,40 +111,10 @@ fn js_int(n: i64) -> JsValue {
     JsValue::from_f64(n as f64)
 }
 
-async fn one_string(db: &D1Database, query: &str, params: &[JsValue]) -> Result<Option<String>> {
-    db.prepare(query).bind(params)?.first::<String>(Some("owner_id")).await
-}
-
-async fn session_owner(db: &D1Database, req: &Request) -> Result<Option<String>> {
-    let Some(token) = cookie(req, session::COOKIE) else { return Ok(None) };
-    let expired = now_ms().saturating_sub(sql::SESSION_MAX_AGE_MS);
-    one_string(db, sql::SESSION_OWNER, &[js(&token_hash(&token)), js_int(expired)]).await
-}
-
-async fn owner_identity(db: &D1Database, owner: &str) -> Result<Option<Identity>> {
-    db.prepare(sql::OWNER_IDENTITY).bind(&[js(owner)])?.first::<Identity>(None).await
-}
-
-async fn create_owner(db: &D1Database, owner: &str, now: i64) -> Result<()> {
-    db.prepare(sql::CREATE_OWNER).bind(&[js(owner), js_int(now)])?.run().await.map(drop)
-}
-
-async fn add_identity(db: &D1Database, id: &Identity, owner: &str, now: i64) -> Result<()> {
-    let opt = |s: &Option<String>| s.as_deref().map_or(JsValue::NULL, js);
-    let params = [js(&id.provider), js(&id.subject), js(owner), opt(&id.email), opt(&id.name), js_int(now)];
-    db.prepare(sql::ADD_IDENTITY).bind(&params)?.run().await.map(drop)
-}
-
-/// A new session for `owner`; returns its token.
-async fn create_session(db: &D1Database, owner: &str, now: i64) -> Result<String> {
-    let token = random_hex(32).map_err(worker::Error::RustError)?;
-    let expired = js_int(now.saturating_sub(sql::SESSION_MAX_AGE_MS));
-    db.batch(vec![
-        db.prepare(sql::PRUNE_SESSIONS).bind(&[expired, JsValue::from(sql::SESSION_PRUNE_BATCH)])?,
-        db.prepare(sql::CREATE_SESSION).bind(&[js(&token_hash(&token)), js(owner), js_int(now)])?,
-    ])
-    .await?;
-    Ok(token)
+/// The session cookie's owner, if the session hasn't expired.
+async fn session_owner(db: &D1Accounts, req: &Request) -> Result<Option<String>> {
+    let token = cookie(req, session::COOKIE);
+    sql::session_owner(db, token.as_deref(), now_ms()).await.map_err(object::rust)
 }
 
 fn providers(env: &Env) -> &'static [&'static str] {
@@ -155,29 +125,16 @@ fn providers(env: &Env) -> &'static [&'static str] {
     }
 }
 
-/// `POST /api/session`.
+/// `POST /api/session` (`api::accounts::open_session`).
 async fn session_route(req: &Request, env: &Env) -> Result<Response> {
     if !same_origin(req)? {
         return forbidden();
     }
-    let db = accounts(env).await?;
-    if let Some(owner) = session_owner(&db, req).await? {
-        // In use: renew it (server side, and the cookie), so only sessions nobody uses expire.
-        let token = cookie(req, session::COOKIE).unwrap_or_default();
-        let now = now_ms();
-        let params = [js_int(now), js(&token_hash(&token)), js_int(now.saturating_sub(sql::SESSION_RENEW_MS))];
-        db.prepare(sql::RENEW_SESSION).bind(&params)?.run().await?;
-        let account = owner_identity(&db, &owner).await?;
-        let mut res = Response::from_json(&session::session_json(&owner, account.as_ref(), providers(env)))?;
-        res.headers_mut().append("Set-Cookie", &session::session_cookie(&token, secure(req)))?;
-        return Ok(res);
-    }
-    let owner = random_hex(16).map_err(worker::Error::RustError)?;
-    let now = now_ms();
-    create_owner(&db, &owner, now).await?;
-    let token = create_session(&db, &owner, now).await?;
-    let mut res = Response::from_json(&session::session_json(&owner, None, providers(env)))?;
-    res.headers_mut().append("Set-Cookie", &session::session_cookie(&token, secure(req)))?;
+    let db = D1Accounts(accounts(env).await?);
+    let token = cookie(req, session::COOKIE);
+    let s = sql::open_session(&db, token.as_deref(), now_ms()).await.map_err(object::rust)?;
+    let mut res = Response::from_json(&session::session_json(&s.owner, s.account.as_ref(), providers(env)))?;
+    res.headers_mut().append("Set-Cookie", &session::session_cookie(&s.token, secure(req)))?;
     Ok(res)
 }
 
@@ -186,9 +143,8 @@ async fn logout(req: &Request, env: &Env) -> Result<Response> {
     if !same_origin(req)? {
         return forbidden();
     }
-    if let Some(token) = cookie(req, session::COOKIE) {
-        accounts(env).await?.prepare(sql::DELETE_SESSION).bind(&[js(&token_hash(&token))])?.run().await?;
-    }
+    let db = D1Accounts(accounts(env).await?);
+    sql::logout(&db, cookie(req, session::COOKIE).as_deref()).await.map_err(object::rust)?;
     let mut res = Response::empty()?.with_status(204);
     res.headers_mut().append("Set-Cookie", &session::clear_session_cookie(secure(req)))?;
     Ok(res)
@@ -205,7 +161,7 @@ async fn sync(req: Request, env: &Env) -> Result<Response> {
     if !same_origin(&req)? {
         return forbidden();
     }
-    let db = accounts(env).await?;
+    let db = D1Accounts(accounts(env).await?);
     let Some(owner) = session_owner(&db, &req).await? else {
         return Response::error("no session", 401);
     };
@@ -214,9 +170,9 @@ async fn sync(req: Request, env: &Env) -> Result<Response> {
     if !api::check::valid_id(&space) {
         return Response::error("bad space", 400);
     }
-    let account = owner_identity(&db, &owner).await?.is_some();
+    let account = sql::owner_identity(&db, &owner).await.map_err(object::rust)?.is_some();
     // An early refusal; the Durable Object checks again when it accepts the socket.
-    if groups::role_of(&D1Accounts(db), &space, &owner).await.map_err(worker::Error::RustError)?.is_none() {
+    if groups::role_of(&db, &space, &owner).await.map_err(object::rust)?.is_none() {
         return Response::error("not a member", 403);
     }
     let headers = Headers::new();
@@ -238,6 +194,10 @@ async fn sync(req: Request, env: &Env) -> Result<Response> {
 /// `space::Value` rows over D1.
 struct D1Accounts(D1Database);
 
+fn d1_error(e: &worker::Error) -> space::Error {
+    space::Error::from_message(e.to_string())
+}
+
 fn js_value(v: &Value) -> JsValue {
     match v {
         Value::Null => JsValue::NULL,
@@ -247,16 +207,16 @@ fn js_value(v: &Value) -> JsValue {
 }
 
 impl groups::AccountsDb for D1Accounts {
-    async fn exec(&self, sql: &str, params: Vec<Value>) -> std::result::Result<(), String> {
+    async fn exec(&self, sql: &str, params: Vec<Value>) -> std::result::Result<(), space::Error> {
         let params: Vec<JsValue> = params.iter().map(js_value).collect();
-        let stmt = self.0.prepare(sql).bind(&params).map_err(|e| e.to_string())?;
-        stmt.run().await.map(drop).map_err(|e| e.to_string())
+        let stmt = self.0.prepare(sql).bind(&params).map_err(|e| d1_error(&e))?;
+        stmt.run().await.map(drop).map_err(|e| d1_error(&e))
     }
 
-    async fn query(&self, sql: &str, params: Vec<Value>) -> std::result::Result<Vec<Vec<Value>>, String> {
+    async fn query(&self, sql: &str, params: Vec<Value>) -> std::result::Result<Vec<Vec<Value>>, space::Error> {
         let params: Vec<JsValue> = params.iter().map(js_value).collect();
-        let stmt = self.0.prepare(sql).bind(&params).map_err(|e| e.to_string())?;
-        let rows = stmt.raw::<serde_json::Value>().await.map_err(|e| e.to_string())?;
+        let stmt = self.0.prepare(sql).bind(&params).map_err(|e| d1_error(&e))?;
+        let rows = stmt.raw::<serde_json::Value>().await.map_err(|e| d1_error(&e))?;
         Ok(rows
             .into_iter()
             .map(|r| {
@@ -277,14 +237,12 @@ async fn groups(mut req: Request, env: &Env) -> Result<Response> {
     if req.method() != Method::Get && !same_origin(&req)? {
         return forbidden();
     }
-    let db = accounts(env).await?;
+    let db = D1Accounts(accounts(env).await?);
     let Some(owner) = session_owner(&db, &req).await? else { return Response::error("no session", 401) };
     let body = req.text().await.unwrap_or_default();
     let (method, path) = (req.method().to_string(), req.path());
     let path = path.trim_start_matches("/api");
-    let reply = groups::handle(&D1Accounts(db), &owner, &method, path, &body, now_ms())
-        .await
-        .map_err(worker::Error::RustError)?;
+    let reply = groups::handle(&db, &owner, &method, path, &body, now_ms()).await.map_err(object::rust)?;
     for (space, who) in &reply.kicks {
         let url = format!("https://space/kick?owner={}&space={}", google::enc(who), google::enc(space));
         let mut init = RequestInit::new();
@@ -292,6 +250,19 @@ async fn groups(mut req: Request, env: &Env) -> Result<Response> {
         space_stub(env, space)?.fetch_with_request(Request::new_with_init(&url, &init)?).await?;
     }
     Ok(Response::from_json(&reply.body)?.with_status(reply.status))
+}
+
+/// Signing in's work in the Durable Objects (`api::accounts::Spaces`).
+struct Spaces<'a>(&'a Env);
+
+impl sql::Spaces for Spaces<'_> {
+    async fn merge(&self, from: &str, into: &str, _now: i64) -> std::result::Result<usize, space::Error> {
+        merge(self.0, from, into).await.map_err(|e| space::Error::Storage(e.to_string()))
+    }
+
+    async fn reassign(&self, space: &str, from: &str, to: &str, _now: i64) -> std::result::Result<(), space::Error> {
+        reassign(self.0, space, from, to).await.map_err(|e| space::Error::Storage(e.to_string()))
+    }
 }
 
 /// Copy anonymous owner `from`'s live data (its personal space) into `into`'s personal space.
@@ -310,28 +281,25 @@ async fn merge(env: &Env, from: &str, into: &str) -> Result<usize> {
     if res.status_code() != 200 {
         return Err(worker::Error::RustError(format!("merge: HTTP {}: {}", res.status_code(), res.text().await?)));
     }
-    res.json().await
+    let n: usize = res.json().await?;
+    worker::console_log!("merged {n} changes from anonymous owner {from} into {into}");
+    Ok(n)
 }
 
-/// The anonymous owner `from`, merged into account `into`, may have joined (or created) groups: its comments there
-/// become `into`'s (so they stay editable), its sockets there are closed, then its memberships move to `into`.
-async fn carry_groups(env: &Env, from: &str, into: &str, now: i64) -> Result<()> {
-    let accounts = D1Accounts(accounts(env).await?);
-    for space in groups::spaces_of(&accounts, from).await.map_err(worker::Error::RustError)? {
-        let body = serde_json::json!({ "space": space, "from": from, "to": into });
-        let mut init = RequestInit::new();
-        init.with_method(Method::Post).with_body(Some(js(&body.to_string())));
-        let stub = space_stub(env, &space)?;
-        let res = stub.fetch_with_request(Request::new_with_init("https://space/reassign", &init)?).await?;
-        if res.status_code() != 200 {
-            return Err(worker::Error::RustError(format!("reassign in {space}: HTTP {}", res.status_code())));
-        }
-        let mut kick = RequestInit::new();
-        kick.with_method(Method::Post);
-        let url = format!("https://space/kick?owner={}", google::enc(from));
-        stub.fetch_with_request(Request::new_with_init(&url, &kick)?).await?;
+/// `from`'s comments in group `space` become `to`'s, then `from`'s sockets there are closed.
+async fn reassign(env: &Env, space: &str, from: &str, to: &str) -> Result<()> {
+    let body = serde_json::json!({ "space": space, "from": from, "to": to });
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post).with_body(Some(js(&body.to_string())));
+    let stub = space_stub(env, space)?;
+    let res = stub.fetch_with_request(Request::new_with_init("https://space/reassign", &init)?).await?;
+    if res.status_code() != 200 {
+        return Err(worker::Error::RustError(format!("reassign in {space}: HTTP {}", res.status_code())));
     }
-    groups::move_memberships(&accounts, from, into, now).await.map_err(worker::Error::RustError)?;
+    let mut kick = RequestInit::new();
+    kick.with_method(Method::Post);
+    let url = format!("https://space/kick?owner={}", google::enc(from));
+    stub.fetch_with_request(Request::new_with_init(&url, &kick)?).await?;
     Ok(())
 }
 
@@ -373,7 +341,7 @@ fn redirect(to: &str, cookies: &[String]) -> Result<Response> {
 fn google_start(req: &Request, env: &Env) -> Result<Response> {
     let Some(g) = google_config(env)? else { return Response::error("sign-in is not configured", 404) };
     let ret = req.url()?.query_pairs().find(|(k, _)| k == "return").map(|(_, v)| v.into_owned()).unwrap_or_default();
-    let (url, flow) = google::start(&g, &callback_url(req, env)?, &ret).map_err(worker::Error::RustError)?;
+    let (url, flow) = google::start(&g, &callback_url(req, env)?, &ret).map_err(object::rust)?;
     redirect(&url, &[google::flow_cookie(&flow, 600, secure(req))])
 }
 
@@ -425,40 +393,11 @@ async fn exchange(token_url: &str, body: &str) -> Result<TokenResponse> {
     res.json().await
 }
 
-/// Decide the account for `identity` (`api::accounts::sign_in`) and open a new session for it; returns its token.
+/// Sign in (`api::accounts::sign_in_with`); returns the new session's token.
 async fn sign_in(req: &Request, env: &Env, identity: &Identity) -> Result<String> {
-    let db = accounts(env).await?;
-    let now = now_ms();
-    let current = session_owner(&db, req).await?;
-    let existing = one_string(&db, sql::IDENTITY_OWNER, &[js(&identity.provider), js(&identity.subject)]).await?;
-    let anonymous = match &current {
-        Some(c) => owner_identity(&db, c).await?.is_none(),
-        None => false,
-    };
-    let owner = match sql::sign_in(current.as_deref(), anonymous, existing.as_deref()) {
-        SignIn::Existing { owner, merge_from } => {
-            if let Some(a) = merge_from {
-                let n = merge(env, &a, &owner).await?;
-                worker::console_log!("merged {n} changes from anonymous owner {a} into {owner}");
-                carry_groups(env, &a, &owner, now).await?;
-            }
-            owner
-        }
-        SignIn::Link(a) => {
-            add_identity(&db, identity, &a, now).await?;
-            a
-        }
-        SignIn::New => {
-            let o = random_hex(16).map_err(worker::Error::RustError)?;
-            create_owner(&db, &o, now).await?;
-            add_identity(&db, identity, &o, now).await?;
-            o
-        }
-    };
-    if let Some(t) = cookie(req, session::COOKIE) {
-        db.prepare(sql::DELETE_SESSION).bind(&[js(&token_hash(&t))])?.run().await?;
-    }
-    create_session(&db, &owner, now).await
+    let db = D1Accounts(accounts(env).await?);
+    let token = cookie(req, session::COOKIE);
+    sql::sign_in_with(&db, &Spaces(env), token.as_deref(), identity, now_ms()).await.map_err(object::rust)
 }
 
 /// `GET /api/text/<id>/page?from=<slot>&to=<slot>`: slots `from..=to` of a limited text, as `{books: [book file

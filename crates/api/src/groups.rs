@@ -96,17 +96,17 @@ impl Role {
 pub trait AccountsDb {
     /// # Errors
     /// On SQL failure.
-    async fn exec(&self, sql: &str, params: Vec<Value>) -> Result<(), String>;
+    async fn exec(&self, sql: &str, params: Vec<Value>) -> Result<(), space::Error>;
     /// # Errors
     /// On SQL failure.
-    async fn query(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Vec<Value>>, String>;
+    async fn query(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Vec<Value>>, space::Error>;
 }
 
 /// `owner`'s role in `space`: their personal space (space id = owner id) is theirs; a group needs a membership.
 ///
 /// # Errors
 /// On storage failure.
-pub async fn role_of(db: &impl AccountsDb, space: &str, owner: &str) -> Result<Option<Role>, String> {
+pub async fn role_of(db: &impl AccountsDb, space: &str, owner: &str) -> Result<Option<Role>, space::Error> {
     if space == owner {
         return Ok(Some(Role::Admin));
     }
@@ -117,7 +117,7 @@ pub async fn role_of(db: &impl AccountsDb, space: &str, owner: &str) -> Result<O
 ///
 /// # Errors
 /// On storage failure.
-pub async fn spaces_of(db: &impl AccountsDb, owner: &str) -> Result<Vec<String>, String> {
+pub async fn spaces_of(db: &impl AccountsDb, owner: &str) -> Result<Vec<String>, space::Error> {
     let rows =
         db.query("SELECT space_id FROM memberships WHERE owner_id = ? ORDER BY space_id", vec![owner.into()]).await?;
     Ok(rows.iter().map(|r| text(&r[0]).to_string()).collect())
@@ -129,7 +129,12 @@ pub async fn spaces_of(db: &impl AccountsDb, owner: &str) -> Result<Vec<String>,
 ///
 /// # Errors
 /// On storage failure.
-pub async fn move_memberships(db: &impl AccountsDb, from: &str, to: &str, now: i64) -> Result<Vec<String>, String> {
+pub async fn move_memberships(
+    db: &impl AccountsDb,
+    from: &str,
+    to: &str,
+    now: i64,
+) -> Result<Vec<String>, space::Error> {
     let rows = db
         .query("SELECT space_id, role FROM memberships WHERE owner_id = ? ORDER BY space_id", vec![from.into()])
         .await?;
@@ -202,7 +207,7 @@ pub async fn handle(
     path: &str,
     body: &str,
     now: i64,
-) -> Result<Reply, String> {
+) -> Result<Reply, space::Error> {
     let body: Json = if body.trim().is_empty() {
         Json::Null
     } else {
@@ -302,14 +307,14 @@ pub async fn handle(
     }
 }
 
-async fn membership(db: &impl AccountsDb, space: &str, owner: &str) -> Result<Option<Role>, String> {
+async fn membership(db: &impl AccountsDb, space: &str, owner: &str) -> Result<Option<Role>, space::Error> {
     let rows = db
         .query("SELECT role FROM memberships WHERE space_id = ? AND owner_id = ?", vec![space.into(), owner.into()])
         .await?;
     Ok(rows.first().and_then(|r| Role::parse(text(&r[0]))))
 }
 
-async fn add_member(db: &impl AccountsDb, space: &str, owner: &str, role: Role, now: i64) -> Result<(), String> {
+async fn add_member(db: &impl AccountsDb, space: &str, owner: &str, role: Role, now: i64) -> Result<(), space::Error> {
     db.exec(
         "INSERT OR IGNORE INTO memberships (space_id, owner_id, role, created_at) VALUES (?, ?, ?, ?)",
         vec![space.into(), owner.into(), role.as_str().into(), now.into()],
@@ -319,7 +324,7 @@ async fn add_member(db: &impl AccountsDb, space: &str, owner: &str, role: Role, 
 
 /// Remove `who` (the last admin can only leave a group nobody else is in). One statement, so a removal racing
 /// another can't leave members without an admin.
-async fn remove(db: &impl AccountsDb, space: &str, who: &str) -> Result<Reply, String> {
+async fn remove(db: &impl AccountsDb, space: &str, who: &str) -> Result<Reply, space::Error> {
     if membership(db, space, who).await?.is_none() {
         return Ok(err(404, "not_found"));
     }
@@ -341,7 +346,7 @@ async fn remove(db: &impl AccountsDb, space: &str, who: &str) -> Result<Reply, S
     Ok(Reply { status: 200, body: json!({}), kicks: vec![(space.to_string(), who.to_string())] })
 }
 
-async fn list(db: &impl AccountsDb, owner: &str) -> Result<Reply, String> {
+async fn list(db: &impl AccountsDb, owner: &str) -> Result<Reply, space::Error> {
     let rows = db
         .query(
             "SELECT g.id, g.name, m.role FROM memberships m JOIN groups g ON g.id = m.space_id
@@ -354,7 +359,7 @@ async fn list(db: &impl AccountsDb, owner: &str) -> Result<Reply, String> {
     Ok(ok(json!({ "groups": groups })))
 }
 
-async fn detail(db: &impl AccountsDb, space: &str, owner: &str) -> Result<Reply, String> {
+async fn detail(db: &impl AccountsDb, space: &str, owner: &str) -> Result<Reply, space::Error> {
     let g = db.query("SELECT name FROM groups WHERE id = ?", vec![space.into()]).await?;
     let (Some(g), Some(role)) = (g.first(), membership(db, space, owner).await?) else {
         return Ok(err(404, "not_found"));

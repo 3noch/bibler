@@ -10,6 +10,7 @@ pub mod groups;
 pub mod pages;
 pub mod protocol;
 pub mod session;
+pub mod sync;
 
 pub use accounts::Identity;
 

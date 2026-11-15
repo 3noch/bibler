@@ -5,7 +5,7 @@
 //! what to drop needs the text index, so clients do it; the server only merges, stores and bounds the rows.
 //! Spec shared with `packages/scripture/src/history.ts`: `fixtures/history.json`.
 
-use crate::{int, text, Db, Value};
+use crate::{int, text, Db, Error, Value};
 use serde::{Deserialize, Serialize};
 
 /// A place and when it was there.
@@ -46,7 +46,7 @@ pub fn merge(a: &HistoryEntry, b: &HistoryEntry) -> HistoryEntry {
     }
 }
 
-fn entry(r: &[Value]) -> Result<HistoryEntry, String> {
+fn entry(r: &[Value]) -> Result<HistoryEntry, Error> {
     let ord = |v: &Value| u32::try_from(int(v)?).map_err(|e| e.to_string());
     Ok(HistoryEntry {
         id: text(&r[0])?.to_string(),
@@ -62,7 +62,7 @@ const COLUMNS: &str = "id, anchor_ord, anchor_at, last_ord, last_at, gone";
 ///
 /// # Errors
 /// On storage failure.
-pub fn history(db: &impl Db, owner: &str) -> Result<Vec<HistoryEntry>, String> {
+pub fn history(db: &impl Db, owner: &str) -> Result<Vec<HistoryEntry>, Error> {
     let rows = db.query(&format!("SELECT {COLUMNS} FROM history WHERE owner_id = ? ORDER BY id"), &[owner.into()])?;
     rows.iter().map(|r| entry(r)).collect()
 }
@@ -72,7 +72,7 @@ pub fn history(db: &impl Db, owner: &str) -> Result<Vec<HistoryEntry>, String> {
 ///
 /// # Errors
 /// On storage failure.
-pub fn put_history(db: &impl Db, owner: &str, entries: &[HistoryEntry]) -> Result<Vec<HistoryEntry>, String> {
+pub fn put_history(db: &impl Db, owner: &str, entries: &[HistoryEntry]) -> Result<Vec<HistoryEntry>, Error> {
     let mut changed = Vec::new();
     for e in entries {
         let stored = db.query(
@@ -119,6 +119,6 @@ pub fn put_history(db: &impl Db, owner: &str, entries: &[HistoryEntry]) -> Resul
 ///
 /// # Errors
 /// On storage failure.
-pub fn forget_history(db: &impl Db, owner: &str) -> Result<(), String> {
+pub fn forget_history(db: &impl Db, owner: &str) -> Result<(), Error> {
     db.exec("DELETE FROM history WHERE owner_id = ?", &[owner.into()])
 }
