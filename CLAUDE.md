@@ -400,6 +400,15 @@ Shared JSON fixtures are the behavioral spec for anything duplicated across TS a
 implementation and confirm tests fail. Don't claim something is verified unless it was actually run.
 
 ## Next steps
+- TODO (user, 2026-11-15): an em dash between words must split them (BSB 2 John 1: `truth—and` is one word
+  now, so it can't be tagged separately). Scan of the verse text (markers and notes stripped), not counting `-`
+  (already a split): BSB has 174 glued em dashes (U+2014), KJV 1, NET none; NET has 5 glued ellipses (U+2026:
+  `word…word`). En dash (U+2013), colon, slash and comma occur glued only in headings and numbers (`1:1–5`,
+  `300,000`), where they should stay inside the token. Apostrophes (`’`, `'`) are in-word (possessives). So: split at
+  `—` and `…` (the dash shown with no space on either side, like a hyphen's `joined`, but neither part is
+  `joined`-hyphenated); keep the rest. It changes tokenization, which is frozen per `text_id`: bump the affected
+  ids (`bsb-2026-v2`, `bsb-restricted-v2`, `kjv-1769-v3`, `net-2026-v2`) and refresh the golden fixtures, or, if
+  no one has data in those texts yet (nothing is deployed), decide with the user whether to change them in place.
 - TODO (user, 2026-10-17): think through removal + anonymous members + write-enabled invite links. A removed member
   can rejoin with the same link, and anonymous joins are free to repeat. Options: require sign-in for write-enabled
   (edit/admin) links, a per-group ban list keyed by account, or per-person invites. Decide before groups go public.
