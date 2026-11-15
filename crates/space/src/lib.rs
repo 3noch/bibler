@@ -203,7 +203,7 @@ pub const SCHEMA: &[&str] = &[
 ];
 
 /// The schema version [`init`] brings a database to. [`SCHEMA`] is version 1; [`migrate`] takes it from there.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Create the tables if needed and bring them to [`SCHEMA_VERSION`], one version at a time.
 ///
@@ -247,6 +247,12 @@ fn migrate(db: &impl Db, to: i64) -> Result<(), Error> {
             )?;
             mark_changed_rows(db)
         }
+        // Each member's live taggings and comments, kept by `apply_by` (quotas without counting rows per op).
+        4 => {
+            db.exec("ALTER TABLE members ADD COLUMN live_taggings INTEGER NOT NULL DEFAULT 0", &[])?;
+            db.exec("ALTER TABLE members ADD COLUMN live_comments INTEGER NOT NULL DEFAULT 0", &[])?;
+            recount(db)
+        }
         _ => Err(format!("no migration to schema version {to}").into()),
     }
 }
@@ -271,7 +277,8 @@ pub enum ApplyError {
     /// The op is invalid against the owner's rows (a stable code the client understands).
     Op(OpError),
     /// Not allowed (nothing was written): `not_author` (editing someone else's comment), `too_large` (its change
-    /// would exceed [`MAX_CHANGE_BYTES`]) or `too_many_tags` ([`MAX_TAGS`]).
+    /// would exceed [`MAX_CHANGE_BYTES`]), `too_many_tags` ([`MAX_TAGS`]), `too_many_taggings` ([`MAX_TAGGINGS`]) or
+    /// `too_many_comments` ([`MAX_COMMENTS`]).
     Refused(&'static str),
     /// Storage failure; the op had no effect.
     Internal(Error),
@@ -303,6 +310,33 @@ pub const MAX_CHANGE_BYTES: usize = 900 * 1024;
 
 /// Live tags an owner may have (a quota: nobody needs more, and it bounds what one client can store).
 pub const MAX_TAGS: i64 = 5_000;
+/// Live taggings an owner may have (a whole Bible painted verse by verse in seven tags is about this many).
+pub const MAX_TAGGINGS: i64 = 200_000;
+/// Live comments an owner may have.
+pub const MAX_COMMENTS: i64 = 50_000;
+
+/// Set every member's live counts from the rows (a migration, or after an import).
+fn recount(db: &impl Db) -> Result<(), Error> {
+    db.exec(
+        "UPDATE members SET
+           live_taggings = (SELECT COUNT(*) FROM taggings t WHERE t.owner_id = members.owner_id AND t.deleted_at IS NULL),
+           live_comments = (SELECT COUNT(*) FROM comments c WHERE c.owner_id = members.owner_id AND c.deleted_at IS NULL)",
+        &[],
+    )
+}
+
+/// How a change moves the live taggings and comments: `(taggings, comments)`.
+fn live_delta(change: &Change) -> (i64, i64) {
+    let live = |r: Option<&Row>| match r {
+        Some(Row::Tagging(t)) => (i64::from(t.deleted_at.is_none()), 0),
+        Some(Row::Comment(c)) => (0, i64::from(c.deleted_at.is_none())),
+        _ => (0, 0),
+    };
+    change.rows.iter().fold((0, 0), |(t, c), rc| {
+        let (a, b) = (live(Some(&rc.after)), live(rc.before.as_ref()));
+        (t + a.0 - b.0, c + a.1 - b.1)
+    })
+}
 
 /// The message for an [`ApplyError::Refused`] code.
 #[must_use]
@@ -311,6 +345,8 @@ pub fn refused_message(code: &str) -> &'static str {
         "not_author" => "only its author can change a comment",
         "too_large" => "this change is too large to save at once",
         "too_many_tags" => "that's as many tags as one space can hold",
+        "too_many_taggings" => "that's as much tagging as one space can hold",
+        "too_many_comments" => "that's as many comments as one space can hold",
         _ => "not allowed",
     }
 }
@@ -382,7 +418,25 @@ pub fn apply_by(db: &impl Db, owner: &str, author: &str, op: &Op, now: i64) -> R
     if payload.len() > MAX_CHANGE_BYTES {
         return Err(ApplyError::Refused("too_large"));
     }
+    let (taggings, comments) = live_delta(&change);
+    if taggings > 0 || comments > 0 {
+        let have = db.query("SELECT live_taggings, live_comments FROM members WHERE owner_id = ?", &[owner.into()])?;
+        let (t, c) = match have.first() {
+            Some(r) => (int(&r[0])?, int(&r[1])?),
+            None => (0, 0),
+        };
+        if taggings > 0 && t + taggings > MAX_TAGGINGS {
+            return Err(ApplyError::Refused("too_many_taggings"));
+        }
+        if comments > 0 && c + comments > MAX_COMMENTS {
+            return Err(ApplyError::Refused("too_many_comments"));
+        }
+    }
     join(db, owner, now)?;
+    db.exec(
+        "UPDATE members SET live_taggings = live_taggings + ?, live_comments = live_comments + ? WHERE owner_id = ?",
+        &[taggings.into(), comments.into(), owner.into()],
+    )?;
     for rc in &change.rows {
         write_row(db, owner, &rc.after, change.seq)?;
     }
@@ -634,7 +688,8 @@ pub fn import(db: &impl Db, owner: &str, rows: &[Row], changes: &[Change]) -> Re
         let seq = table_and_id(r).and_then(|k| last.get(&k).copied()).unwrap_or(0);
         write_row(db, owner, r, seq)?;
     }
-    changes.iter().try_for_each(|c| insert_change(db, owner, c, 0))
+    changes.iter().try_for_each(|c| insert_change(db, owner, c, 0))?;
+    recount(db)
 }
 
 /// Make `to` the author of every comment `from` wrote in `owner`'s data (signing in merges an anonymous owner into

@@ -164,7 +164,7 @@ anonymous visitors, consider not creating the owner until the first write (or un
 
 **Done:** sessions expire 400 days after last use (`SESSION_MAX_AGE_MS`); `POST /api/session` (every app start) renews one over 30 days old and re-sends its cookie; each new session deletes up to 100 expired ones (index on `created_at`). Imported pre-spaces sessions count as renewed. Tested: `sessions_expire_unless_used_and_use_renews_them`. **Still open:** sign out everywhere, and not creating anonymous owners before they write.
 
-### - [~] S7 (Low) No limits on what a space or owner can store
+### - [x] S7 (Low) No limits on what a space or owner can store
 
 `crates/space`, `crates/api/src/groups.rs:206`.
 
@@ -173,7 +173,11 @@ group. Rate limits are already on your list; quotas are the other half (a slow c
 Object or D1). Suggest generous caps checked in `apply_by` / `handle` (e.g. 5,000 tags, 200,000 live taggings,
 100 groups created per owner).
 
-**Partly done:** 5,000 live tags per owner (`space::MAX_TAGS`, refused as `too_many_tags`), 100 groups created per owner (`too_many_groups`), 1,000 members per group (`group_full`); tested. **Not done:** a cap on taggings or comments (counting them on every paint costs more than the paint; rate limits are the better tool there).
+**Partly done:** 5,000 live tags per owner (`space::MAX_TAGS`, refused as `too_many_tags`), 100 groups created per owner (`too_many_groups`), 1,000 members per group (`group_full`); tested. Then (2026-11-15): 200,000 live taggings and 50,000 live comments per owner (`space::MAX_TAGGINGS`,
+`MAX_COMMENTS`; `too_many_taggings`, `too_many_comments`). Rather than counting rows per op, each member's row keeps
+its live counts (schema v4, counted once by the migration and after an import), moved by each change's delta in
+`apply_by`; a change that adds none (a paint that only merges) is never refused. Tested: the fixture runner checks
+the kept counts against the rows after every applied fixture op, and a cap test; mutation-checked (6/6).
 
 ### - [x] S8 (Low) Merge chains make one op cost up to 10,000 queries
 

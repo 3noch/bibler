@@ -164,3 +164,34 @@ fn an_owner_has_at_most_max_tags_live_tags() {
     apply(&db, "me", &delete, 2).unwrap();
     assert!(apply(&db, "me", &tag(n + 1), 3).is_ok(), "deleting one makes room");
 }
+
+#[test]
+fn an_owner_has_at_most_max_taggings_and_max_comments() {
+    let db = open();
+    apply(&db, "me", &tag(1), 1).unwrap();
+    let paint = |id: &str, at: u32| {
+        let start = (2u32 << 24 | 1 << 16 | 1 << 8) + at * 2;
+        op(serde_json::json!({"op_id": id, "kind": "paint", "tag": "T1", "text_id": "kjv", "start": start,
+            "end": start + 1, "new_id": format!("g-{id}"), "now": 2}))
+    };
+    apply(&db, "me", &paint("p0", 0), 2).unwrap();
+    // As if the owner had painted all but one tagging of their quota (counting them is what the kept count avoids).
+    db.execute(
+        "UPDATE members SET live_taggings = ?, live_comments = ?",
+        [space::MAX_TAGGINGS - 1, space::MAX_COMMENTS],
+    )
+    .unwrap();
+    apply(&db, "me", &paint("p1", 10), 3).unwrap();
+    let before = db.total_changes();
+    assert!(matches!(apply(&db, "me", &paint("p2", 20), 3), Err(ApplyError::Refused("too_many_taggings"))));
+    assert_eq!(db.total_changes(), before, "nothing written");
+    // Painting onto an existing tagging merges: no new live tagging, so it's still allowed.
+    let mut grow = paint("p3", 10);
+    if let ops::Intent::Paint { end, .. } = &mut grow.intent {
+        *end += 1;
+    }
+    apply(&db, "me", &grow, 3).unwrap();
+    let comment = op(serde_json::json!({"op_id": "c1", "kind": "comment_create", "id": "c1", "tagging": "g-p0",
+        "body": "hi", "now": 4}));
+    assert!(matches!(apply(&db, "me", &comment, 4), Err(ApplyError::Refused("too_many_comments"))));
+}

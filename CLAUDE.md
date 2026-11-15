@@ -251,7 +251,8 @@ Rust: `crates/normalize/src/lib.rs`).
   so the client deletes a tag with more than 1,000 live taggings as erases of at most 1,000 (per text and book) then
   `tag_delete`, one undo step (`deleteTagIntents`, 2026-11-15).
   Server-side checks outside the fixtures (2026-11-14, from REVIEW.md): op `now` clamped to [server time - 1 year,
-  server time] (`api::check::clamp_time`); 5,000 live tags per owner (`too_many_tags`); 100 groups created per owner,
+  server time] (`api::check::clamp_time`); 5,000 live tags per owner (`too_many_tags`); 200,000 live taggings and 50,000 live comments (`too_many_taggings`,
+  `too_many_comments`; counts kept on `members`, schema v4); 100 groups created per owner,
   1,000 members per group; a `reassign` change can't be reverted (both twins).
 - **Server** (`crates/server`): `--data DIR` = `accounts.sqlite` (owners, sessions; D1 on Cloudflare) +
   `spaces/<id>.sqlite` (created by a space's first write; reading a space with no file reads an empty in-memory one,

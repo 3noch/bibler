@@ -36,6 +36,22 @@ fn op(v: serde_json::Value) -> Op {
     serde_json::from_value(v).unwrap()
 }
 
+/// Each member's kept live counts (quotas) equal the rows'.
+fn counts_match(db: &Connection, name: &str) {
+    let q = "SELECT m.live_taggings, m.live_comments,
+               (SELECT COUNT(*) FROM taggings t WHERE t.owner_id = m.owner_id AND t.deleted_at IS NULL),
+               (SELECT COUNT(*) FROM comments c WHERE c.owner_id = m.owner_id AND c.deleted_at IS NULL)
+             FROM members m";
+    let mut stmt = db.prepare(q).unwrap();
+    for r in stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))
+        .unwrap()
+    {
+        let (t, c, real_t, real_c) = r.unwrap();
+        assert_eq!((t, c), (real_t, real_c), "{name}: live counts");
+    }
+}
+
 #[test]
 fn ops_fixtures_through_sqlite() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/ops.json");
@@ -62,6 +78,7 @@ fn ops_fixtures_through_sqlite() {
                 }
                 assert_eq!(&rows, c.rows.as_ref().unwrap(), "{}", c.name);
                 assert_eq!(a.change.seq, max_seq + 1, "{}: next seq", c.name);
+                counts_match(&db, &c.name);
                 assert!(!a.duplicate);
                 let again = apply(&db, "o1", &c.op, 0).unwrap();
                 assert!(again.duplicate && again.change == a.change, "{}: idempotent by op_id", c.name);
