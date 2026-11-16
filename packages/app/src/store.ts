@@ -7,7 +7,8 @@
 // (the personal space keeps the original keys).
 //
 // Persistence (several tabs share one origin):
-//   localStorage  BASE_KEY    confirmed rows at a seq (a cache; any tab may write it, never to a lower seq unless its space went back)
+//   IndexedDB     BASE_KEY    confirmed rows at a seq (idb.ts; a cache; any tab may write it, never to a lower seq unless
+//                             its space went back; read from localStorage once, where older builds kept it)
 //   localStorage  OUTBOX_KEY  unconfirmed ops of every tab (union; an op leaves only once confirmed or dropped),
 //                             updated under a Web Lock. Any tab may (re)send any op: ops are idempotent.
 //   sessionStorage UNDO_KEY   this tab's undo/redo history
@@ -22,6 +23,7 @@ import { batch, createMemo, createSignal } from "solid-js";
 import { deleteTagIntents, mergeHistory, resolveTagging, sameEntry, SyncState, type Build, type Change, type HistoryEntry, type ClientMsg, type CommentRow, type ServerMsg, type Interval, type Op, type OpIntent, type Snapshot, type TagRow, type TaggingRow, type TextIndex } from "@bible-tags/scripture";
 import { textId } from "./text.ts";
 import { connectLocal, loadLocalDb } from "./localServer.ts";
+import { clearBases, getBase, putBase } from "./idb.ts";
 import { ulid } from "./ulid.ts";
 
 export type Tag = TagRow;
@@ -55,7 +57,7 @@ const SESSION_KEY = "bible-tags/session/v1";
 const GROUPS_KEY = "bible-tags/groups/v1";
 const COLORS = ["#e6a23c", "#4fa3e0", "#6cc070", "#e06c9f", "#9b7be0", "#e0c84f", "#4fc9c0", "#e07b4f", "#8fa0b0"];
 
-type Base = Pick<Snapshot, "owner" | "seq" | "lastOp" | "rows" | "changes" | "confirmed">;
+type Base = Pick<Snapshot, "owner" | "seq" | "lastOp" | "rows" | "changes" | "confirmed" | "dead">;
 type Outbox = { owner: string; ops: Op[] };
 type Undo = Pick<Snapshot, "owner" | "undo" | "redo">;
 
@@ -171,6 +173,8 @@ interface Opened {
   owner: string;
   sync: SyncState;
   keyOf: (k: string) => string;
+  /** `<owner> <seq> <last op>` of the base this tab last wrote or loaded, so it's written only when that changes. */
+  savedBase: string;
   /** Replace the reading history (`urgent`: send it now, e.g. a jump, rather than throttled). */
   setHistory: (entries: HistoryEntry[], urgent: boolean) => void;
   /** Connect again after the connection gave up (`stalled`). */
@@ -242,19 +246,26 @@ export async function openTagStore(textIndex: (id: string) => Promise<TextIndex 
     const { sync, owner, keyOf } = o;
     try {
       // The base changes only when the seq does, so it is written only then (it is every row: rewriting it after
-      // each edit cost more the more one had tagged). Its seq is kept beside it (`<owner> <seq> <last op>`), so deciding
-      // needn't parse it. Never to a lower seq than another tab wrote, unless the space went back
-      // (SyncState.wentBack).
+      // each edit cost more the more one had tagged), to IndexedDB (idb.ts: asynchronous, and not in localStorage's
+      // few MB). Never to a lower seq than another tab wrote, unless the space went back (SyncState.wentBack).
       if (!LOCAL_ONLY) {
-        const seqKey = `${keyOf(BASE_KEY)}:seq`;
-        const [storedOwner, storedSeq, storedOp] = (localStorage.getItem(seqKey) ?? "").split(" ");
-        const at = Number(storedSeq);
-        // (Same seq, other op: a reset to a space restored from a backup.)
-        if (storedOwner !== owner || at < sync.seq || (at === sync.seq && storedOp !== (sync.lastOp ?? "")) || sync.wentBack) {
-          const { owner: o, seq, lastOp, rows, changes, confirmed } = sync.snapshot();
-          localStorage.setItem(keyOf(BASE_KEY), JSON.stringify({ owner: o, seq, lastOp, rows, changes, confirmed } satisfies Base));
-          localStorage.setItem(seqKey, `${owner} ${seq} ${lastOp ?? ""}`);
+        const mark = `${owner} ${sync.seq} ${sync.lastOp ?? ""}`;
+        if (o.savedBase !== mark || sync.wentBack) {
+          const { owner: who, seq, lastOp, rows, changes, confirmed, dead } = sync.snapshot();
+          const force = sync.wentBack;
           sync.wentBack = false;
+          o.savedBase = mark;
+          const key = keyOf(BASE_KEY);
+          putBase(key, { owner: who, seq, lastOp, rows, changes, confirmed, dead } satisfies Base, force).then(
+            () => {
+              // Older builds kept it in localStorage: once it's in IndexedDB, free that.
+              localStorage.removeItem(key);
+              localStorage.removeItem(`${key}:seq`);
+            },
+            () => {
+              if (o.savedBase === mark) o.savedBase = ""; // try again at the next save
+            },
+          );
         }
       }
       const theirs = read<Outbox>(localStorage, keyOf(OUTBOX_KEY));
@@ -269,17 +280,23 @@ export async function openTagStore(textIndex: (id: string) => Promise<TextIndex 
     }
   };
 
-  /** Open a space from this device's caches and connect it. */
-  const open = (space: string | null): Opened => {
-    const keyOf = (k: string) => (space ? `${k}:${space}` : k);
-    let base: Base | undefined;
+  const keyFor = (space: string | null) => (k: string) => (space ? `${k}:${space}` : k);
+  /** A space's base cache on this device (IndexedDB; else where older builds kept it). */
+  const loadBase = async (space: string | null): Promise<Base | undefined> => {
+    if (LOCAL_ONLY) return undefined;
+    const key = keyFor(space)(BASE_KEY);
+    return ((await getBase(key)) as Base | undefined) ?? read<Base>(localStorage, key);
+  };
+  /** Open a space from this device's caches (`cached`: its base, from `loadBase`) and connect it. */
+  const open = (space: string | null, cached: Base | undefined): Opened => {
+    const keyOf = keyFor(space);
+    let base = cached;
     let owner: string;
     if (LOCAL_ONLY) {
       const db = loadLocalDb();
       owner = "local";
       base = { owner, seq: db.seq, rows: db.rows, changes: db.changes, confirmed: db.changes.map((c) => c.op_id) };
     } else {
-      base = read<Base>(localStorage, keyOf(BASE_KEY));
       // A group's caches are keyed by the group (its rows belong to it); the personal space's by the owner.
       const id = space ?? session?.owner ?? base?.owner;
       if (!id) throw new Error("first run needs the server once");
@@ -295,7 +312,8 @@ export async function openTagStore(textIndex: (id: string) => Promise<TextIndex 
     const sync = new SyncState(owner, ulid, Date.now, snap);
     const outbox = read<Outbox>(localStorage, keyOf(OUTBOX_KEY));
     if (outbox?.owner === owner) sync.adopt(outbox.ops);
-    const opened: Opened = { space, owner, sync, keyOf, setHistory: () => {}, retry: () => {}, close: () => {} };
+    const savedBase = base ? `${base.owner} ${base.seq} ${base.lastOp ?? ""}` : "";
+    const opened: Opened = { space, owner, sync, keyOf, savedBase, setHistory: () => {}, retry: () => {}, close: () => {} };
     sync.onNotice(notify);
     sync.onChange(() => {
       setVersion((v) => v + 1);
@@ -413,7 +431,7 @@ export async function openTagStore(textIndex: (id: string) => Promise<TextIndex 
     return opened;
   };
 
-  const [current, setCurrent] = createSignal(open(initialSpace));
+  const [current, setCurrent] = createSignal(open(initialSpace, await loadBase(initialSpace)));
   /** The open space's sync state (reactive: switching spaces replaces it). */
   const sync = () => current().sync;
   /** Tags hidden from the text, per space (this device only). */
@@ -451,15 +469,19 @@ export async function openTagStore(textIndex: (id: string) => Promise<TextIndex 
   };
   /** Open another space (null: your own tags) in place: the old one is saved and disconnected. `known`: a group
    *  just created or joined, so its role is known before the list is refreshed. */
-  const switchSpace = (id: string | null, known?: GroupSummary) => {
-    const old = current();
-    if (old.space === id) return;
+  let switching = 0;
+  const switchSpace = async (id: string | null, known?: GroupSummary) => {
+    if (current().space === id) return;
     if (known && !groupList().some((g) => g.id === known.id)) setGroupList((l) => [...l, known]);
+    const mine = ++switching;
+    const cached = await loadBase(id);
+    if (mine !== switching || current().space === id) return; // another switch started meanwhile
+    const old = current();
     // Open the new space before closing the old one: opening can fail (your own tags have never been loaded on
     // this device and the server can't be reached), and then you stay where you were, still syncing.
     let next: Opened;
     try {
-      next = open(id);
+      next = open(id, cached);
     } catch {
       notify("That space hasn't been opened on this device yet; it needs a connection the first time.");
       return;
@@ -617,7 +639,7 @@ export async function openTagStore(textIndex: (id: string) => Promise<TextIndex 
         const ours = [BASE_KEY, OUTBOX_KEY, SPACE_KEY, SESSION_KEY, GROUPS_KEY, HIDDEN_KEY, HISTORY_KEY];
         for (const k of Object.keys(localStorage)) if (ours.some((o) => k === o || k.startsWith(`${o}:`))) localStorage.removeItem(k);
         for (const k of Object.keys(sessionStorage)) if (k.startsWith(UNDO_KEY)) sessionStorage.removeItem(k);
-        location.reload();
+        void clearBases().finally(() => location.reload());
       });
     },
     /** This session's owner (comment authors are owners); unknown in a group while offline at startup. */

@@ -328,7 +328,7 @@ pending ops the view is the base itself, with no copy. The four copy-per-push lo
 300 replayed changes notify nobody until `ready`, and reading `view` mid-replay sees them. **Not done:** a per-tag
 index in `MemRows` (the scan per paint is as costly as the copy `submit` already makes; both want copy-on-write rows).
 
-### - [~] P4 (Medium) The whole base is rewritten to localStorage after every edit
+### - [x] P4 (Medium) The whole base is rewritten to localStorage after every edit
 
 `packages/app/src/store.ts:238` (`saveNow`); `packages/app/src/localServer.ts` does the same per op.
 
@@ -341,8 +341,17 @@ in `packages/app/CLAUDE.md`; it applies to the synced build too.
 **Partly done:** the base is written only when its seq (or its last op, at the same seq) changes, decided from a small
 side key `<base key>:seq` instead of parsing the stored base; an edit alone now writes only the outbox and undo.
 Browser-checked on a throwaway server: an offline paint wrote only `outbox` and `undo`, and synced after a reload.
-**Still open:** IndexedDB, for the 5 MB limit. That's a bigger change: the save on `pagehide` must stay
-synchronous, which IndexedDB isn't.
+Then (2026-11-15): the base lives in IndexedDB (`packages/app/src/idb.ts`, one record per space, written as a
+structured clone, no JSON string), out of localStorage's 5 MB. Its asynchronous write is fine on `pagehide`: the base
+is only a cache (a lost write means a longer replay), while the outbox of unsent ops stays in localStorage, written
+synchronously. "Never to a lower seq" is decided inside the write's transaction, so tabs can't interleave. A base
+left in localStorage by an older build is read once and removed after the first write to IndexedDB; signing out
+clears IndexedDB too. Opening a space now awaits its base (`switchSpace` is async; a switch overtaken by another is
+dropped). The snapshot's tombstone seqs (`dead`, Q3) are now persisted with it. Browser-checked on a throwaway
+server: the base written at each new seq, an offline reload showing tags from IndexedDB, a localStorage base from
+an older build loaded offline and then moved, switching to a group and back (each space its own record), and "Sign
+out everywhere" (the account's sessions gone on the server, every cached base cleared, the page anonymous). Not
+done: one record per row (writing only what a change touched); the whole base is still cloned at each new seq.
 
 ### - [x] P5 (Low) `taggings_near` scans a tag's taggings up to the paint
 

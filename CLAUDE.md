@@ -371,7 +371,7 @@ Rust: `crates/normalize/src/lib.rs`).
 - **Client** (`SyncState` in `packages/scripture/src/syncState.ts`, pure; `packages/app/src/store.ts` wraps it):
   view = confirmed base + pending ops replayed (rebase on every change; ops that no longer apply are dropped with a
   notice). Undo/redo steps = op-id lists (a multi-op step undoes in reverse). Persistence: shared base cache
-  (localStorage, never regresses seq), shared **outbox** of unconfirmed ops (union across tabs, Web Lock, adopted by
+  (IndexedDB, `packages/app/src/idb.ts`, never regresses seq), shared **outbox** of unconfirmed ops (union across tabs, Web Lock, adopted by
   other tabs; any tab may re-send since ops are idempotent), per-tab undo (sessionStorage). Reconnect with backoff
   and on `online`.
 - Tests: end-to-end WebSocket tests (fan-out, replay, duplicates, rejects, owner isolation, revert, auth/origin,
