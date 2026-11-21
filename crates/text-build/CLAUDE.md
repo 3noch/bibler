@@ -47,7 +47,8 @@ displayed text equals v1's token stream book by book.
   placeholder notes there, empty slots here). Its export needed: spaced dashes kept with a word (`land –`, `– just`),
   stray spaces inside punctuation closed up (`happened )`, `‘ Man`; an opening mark may carry to the next verse),
   `\v` lines whose text starts on the next line, `\sc` (divine name), `\bd`/`\qt` (no flag), `\pi1`, `\ms2`, empty
-  headings skipped, labelled notes (`\fl`), and one source `Fix` (Ecclesiastes 2:1's words on its heading's line).
+  headings skipped, labelled notes (`\fl`), and source `Fix`es (`src/net_fixes.rs`: Ecclesiastes 2:1's words on its
+  heading's line; 32 verses whose text the export dropped at a map-linked place name, 2026-11-21).
   None changes a KJV or BSB ordinal (their goldens are unchanged). Checked against helloao.org's independent
   conversion of the same text: 31,001 of 31,102 verses identical, 68 differ only in those closed-up spaces, the
   rest are their headings inlined in verses (and the 2 Kings 14:14/15 parenthesis). Its notes are found but not

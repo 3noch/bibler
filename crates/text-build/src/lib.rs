@@ -1,6 +1,8 @@
 //! text-build: USFM -> tokenized, indexed scripture artifacts. The spec is `docs/text-format.md`; anything that
 //! changes ordinals must fail the golden check (`fixtures/text/<text_id>.golden.json`).
 
+mod net_fixes;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -111,13 +113,7 @@ pub const NET: Source = Source {
     limits: None,
     notes: false,
     link: Some("https://netbible.org"),
-    fixes: &[Fix {
-        file: "22-ECC",
-        from: "\\w Pleasure|strong=\"H8057\"\\w* \\w I|",
-        to: "\\w Pleasure|strong=\"H8057\"\\w*\n\\p \\w I|",
-        why: "the heading before Ecclesiastes 2:1 runs on into the verse (`\\s1 Futility of Self-Indulgent Pleasure I \
-              thought to myself,`): the verse's first words, which the NET prints after the heading",
-    }],
+    fixes: net_fixes::NET_FIXES,
 };
 
 /// Every text, the default first.

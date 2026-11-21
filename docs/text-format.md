@@ -11,8 +11,10 @@ Each text (`text_build::SOURCES`: id, directory, name, rights line) is `data/sou
 `SOURCE.md`): KJV = `eng-kjv2006`, BSB (Berean Standard Bible, added 2026-10-23) = `engbsb`, NET (NET Bible, added
 2026-11-07; copyrighted, quoted under its non-commercial terms, without its notes) = `engnet`, all eBible.org USFM.
 A text's `fixes` correct known mistakes in its files as they are read (the files stay verbatim): each names its
-file, the exact text, which must occur once or the build fails, and its replacement. The NET has one (Ecclesiastes
-2:1's first words sit on its heading's line).
+file, the exact text, which must occur once or the build fails, and its replacement. The NET's (`text-build`'s
+`src/net_fixes.rs`): Ecclesiastes 2:1's first words sit on its heading's line, and (2026-11-21) 32 verses where the
+export dropped text at a map-linked place name (Matthew 2:1 stopped at "Bethlehem"; Matthew 15:21's "Tyre and
+Sidon" was "Tyre"), restored from the NET's second edition; how they were found is in that file.
 66 books, one file per book, canonical order = filename order (`02-GEN` … `96-REV`). Each file is parsed on its own.
 
 ## Verse slots

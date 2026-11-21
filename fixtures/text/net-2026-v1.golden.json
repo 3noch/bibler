@@ -62,11 +62,11 @@
       "id": 7,
       "chapters": 24,
       "slots": 682,
-      "tokens": 15590,
-      "tokens_sha256": "6b3626350f4a6d413c803d104f65f44fc0585fb2d3dcb611edcd10215f49d744",
-      "display_sha256": "350212c21bd6773a1cc064dab1c16629d689a1a37e2cfb64f614ab4a2f9f53be",
+      "tokens": 15638,
+      "tokens_sha256": "13afda3d2419881fe76ec194366ce5a45fa34ed2d46fde765acf86ffcd39aa3f",
+      "display_sha256": "bd87886b1a22b959141c3cd585f7499386e3a5efe4c81e234d6927ec6800d908",
       "verse_starts_sha256": "4f9bd47d232cfccc4e6f09183724eb3e06aa379744d8178f864f4b33397a5da7",
-      "slot_words_sha256": "030a05b9cd87a11f3a7d8d217e174009eb131c45a65a51dec29feb292619bbb9"
+      "slot_words_sha256": "4f174f5756c0c530af6f5bf36aa095825f05128c980c7778e63411dfd678a68b"
     },
     {
       "code": "JDG",
@@ -117,11 +117,11 @@
       "id": 12,
       "chapters": 22,
       "slots": 838,
-      "tokens": 21265,
-      "tokens_sha256": "240d0318ba92146a61b555c27bc561dab503133321a78a2da47d74755907a1b8",
-      "display_sha256": "4faedfd5910498c0069f10b4a99b587dbebd1a32b3d7769ed6e7b20bd54d9b20",
+      "tokens": 21271,
+      "tokens_sha256": "ef89c3b2e342e7fe02cbd28f2e596f4c140c41712e91a410eb4b2b6baeac040c",
+      "display_sha256": "0461b9d80b9003eb2d7495f1a012ec8c35f6abb340ce066c6f9a90616db836e9",
       "verse_starts_sha256": "63a93baf2b994f892cb6b463d914812e2f7fd6260f48c2caa73f6608df1e078b",
-      "slot_words_sha256": "7cc03017aed8a24011df40dc996cf3cf97920e4f370c81341d889c8f9c139181"
+      "slot_words_sha256": "0a545da8db81dc2a37f6b323542fca90cb696dbf8581c0671accf59a9b2e9ecc"
     },
     {
       "code": "2KI",
@@ -161,11 +161,11 @@
       "id": 16,
       "chapters": 10,
       "slots": 290,
-      "tokens": 6800,
-      "tokens_sha256": "839ec331417d214dd56b29a457f68cc7c5e1bd3347c9023d4d0a643600c06f11",
-      "display_sha256": "d979c16789b06daf0d344163ace8c99316ce42acfeead4813efcb29a51da5d35",
+      "tokens": 6802,
+      "tokens_sha256": "7b1c10cd6afe4c925d8b173091175f4a6a9f5d52775e8f02b85c3e408f73fb97",
+      "display_sha256": "a4190c099997e274498797ad3e69ab2127654e9a68fb302b7ea40d7ffcb144a4",
       "verse_starts_sha256": "862e2b18fd0ccf12dfd8082d2638eec5d237e58ba1c7fa194d54ed67fce9c566",
-      "slot_words_sha256": "008371a8c73c3360f7e2d375d0207a2158a04b335cf99523bb0c0fae1ecdcbd2"
+      "slot_words_sha256": "66ca8322aa7df2e8fff303afaabc5f30ecb300c884196740666798635c8cc67f"
     },
     {
       "code": "NEH",
@@ -260,11 +260,11 @@
       "id": 25,
       "chapters": 52,
       "slots": 1416,
-      "tokens": 45995,
-      "tokens_sha256": "022d03c789c79c86189908ff7c3e3dd6581267ba6d3fb7e54e5887eb68992255",
-      "display_sha256": "db1e0475de2b28d5830afac0e98760884debf1961a5ca3f0d4a19fd3da1345a4",
+      "tokens": 46050,
+      "tokens_sha256": "29e66e433acca06215dd9ce6531dd5161e7e6946b92de9ac358cd9778ebb4e89",
+      "display_sha256": "536dae9c9919ae883a4917a2380f5739ec41feff811c59086155899a6ed14e1e",
       "verse_starts_sha256": "f9884ea5f80f9939dc7f6194bcd4b4df01ff1a9a93de516478671fc7cd268392",
-      "slot_words_sha256": "b31d6bede1439d26cb1af7d87573d642364a14b850857fd33a269a142988df88"
+      "slot_words_sha256": "074f7be0fe39e932df2fcbb4975cc9bb52951eaf526baf6a9489f3a29ecbd332"
     },
     {
       "code": "LAM",
@@ -436,55 +436,55 @@
       "id": 70,
       "chapters": 28,
       "slots": 1099,
-      "tokens": 22542,
-      "tokens_sha256": "b5bbb6ebd1ae5fc909070ebbaf7310d97c32a1ba9affcbd036ca11a8b97b8898",
-      "display_sha256": "d648bcfd59fd28dffaf06f8794db691732901be0659af3a0922badc66ff83a67",
+      "tokens": 22568,
+      "tokens_sha256": "ee37e03bc0626f041e213582fdf3cd602f546048b72606b783e64eefe13e7c4d",
+      "display_sha256": "3c90fe74b37a882660b573669c44401dcec36499e569fbb27e44c784e4fcb8e1",
       "verse_starts_sha256": "9e700ba9219734b79994145dfccd11c13f4d4a82b194899757bf68af4097b6d1",
-      "slot_words_sha256": "3d618d3880555f69bd61a4edef16e80d4b9ed09141af0acf5110df7603d3f572"
+      "slot_words_sha256": "4130081e94e92cea0cd86d1cbae18391bbb771232e6e4c2d4841453f02f7c3c2"
     },
     {
       "code": "MRK",
       "id": 71,
       "chapters": 16,
       "slots": 694,
-      "tokens": 14051,
-      "tokens_sha256": "70f1e41aa03eeb1ca7359ccca68fe91bbe30fa0ee9b62834f9f5a276f3fb689a",
-      "display_sha256": "daab8e34611b6c55e2b0d3c5e2be436f1effdf5b1cd613271a589225d5efa664",
+      "tokens": 14065,
+      "tokens_sha256": "c3c9fb8a27d757e67e276e02ba3c0225daa672afaa0939edb0207b32527e75e3",
+      "display_sha256": "0c68e2f21c811aafdf27ceca8f3bfccf2c3555bc1ff964911efc0c80f681d321",
       "verse_starts_sha256": "43c8943fe744ce2e4c33b0e20cdb3384733f9d8b98c2189a98410dc2e1b1ebf6",
-      "slot_words_sha256": "60e7fdc6c4e68dd9291957734bb6934390d14fd14bd6278d4d58d7c6c1066d1e"
+      "slot_words_sha256": "914fe8a4d58aa3ee9ea13582e4d087e64064edfe98ff28e86a5a3f2df0eaee38"
     },
     {
       "code": "LUK",
       "id": 72,
       "chapters": 24,
       "slots": 1175,
-      "tokens": 24934,
-      "tokens_sha256": "34b4e80923e1fe38a562d56a8398c55cc9f17ca186e5399dab8222ddd3599248",
-      "display_sha256": "56a330ca6577fa3848174c07dd7bf150bc8197523917363d8a82bbc249ed06c3",
+      "tokens": 24957,
+      "tokens_sha256": "ec08469fbac1dc9eafca099b0ef72e805b12835255962b965bedae13d26f9859",
+      "display_sha256": "19e8c2264fbdb91982f628916fdc708e5d18f5ef5b30542fc42b69c4b56ebf81",
       "verse_starts_sha256": "1aef3470e0acb0112fb390210afcc364c5b4026bf2da3dba65026152d430a9f2",
-      "slot_words_sha256": "d2392dc19f9fe99d2c4983fd99b35fb0a3983797297d2cd85acd3463be45636f"
+      "slot_words_sha256": "f30edc684d86ea45a2ca70dea46cef1e861d77ee1a9214a62311f10f8a43cd9e"
     },
     {
       "code": "JHN",
       "id": 73,
       "chapters": 21,
       "slots": 900,
-      "tokens": 19483,
-      "tokens_sha256": "c0703b595afca7e848081c9d9b85da9d0af86f17f25e6d2e44f965057f2ec431",
-      "display_sha256": "745f7ac919c4557e1da77794acfb4276944442e2ad09a50c8b42249f6df6d618",
+      "tokens": 19494,
+      "tokens_sha256": "9b5827619f8061e487f9e88956c1270794c1c1239f951e31c27f51495cef59cd",
+      "display_sha256": "66f2904eba16427eff46ca3b95dcd9d4779a8f4d875a666cfc3c64430171c651",
       "verse_starts_sha256": "a640665b4d99e32e74adc62db9b87b84dd859d50cebe43d5f7219298ab99ce44",
-      "slot_words_sha256": "b38c3ad94315ab93105da2138e22c815c9819bcda2256fe1e5bd24096c54f247"
+      "slot_words_sha256": "942e0aad3c5e4ce5c87254bd116fdf02ad3db603c1398d23bf637bad89d67891"
     },
     {
       "code": "ACT",
       "id": 74,
       "chapters": 28,
       "slots": 1035,
-      "tokens": 23871,
-      "tokens_sha256": "403c202859a8b6c99115a36eb35690f91b4d5c11739e67c7d7bc7c93faf00f20",
-      "display_sha256": "5608547e4a7ea044494ffbcaff070c0f91c8b07c51d48f862349087eb698be40",
+      "tokens": 23941,
+      "tokens_sha256": "8ed5ce54a56307905f7a57f59d87b0da574f3ebdc2164b1dcf331a8636e22103",
+      "display_sha256": "6176b558e686044f144ba651d2829477c89b49aa5a085d699fb8577ae0fa6ff1",
       "verse_starts_sha256": "fed2eba64c5aa86ef040ae8f864eb79139c21c7b7a33310cb33d4bdb2f2bbd92",
-      "slot_words_sha256": "00af34d7bf06cad904d5a4aec04956dcf3e36a475d85bd9bccba3eae4b64c117"
+      "slot_words_sha256": "5dcdfebbac21dae2ce9671e5e84e2b0b622de128f8b64e45b7d6d9b6e0e3a0f2"
     },
     {
       "code": "ROM",
@@ -601,11 +601,11 @@
       "id": 85,
       "chapters": 4,
       "slots": 87,
-      "tokens": 1695,
-      "tokens_sha256": "cd97af8d0ff146badf35fdd879df51c7f6e82fcdb956b136d88c00343ec92123",
-      "display_sha256": "32ffffed915e1ba086cb6936667eb1aa208a7c9b3d35bb17017f8793ff462d5d",
+      "tokens": 1700,
+      "tokens_sha256": "ed9939d962cb29284509a0ca369f7c319e00a730389d80310d9d60ab74339d4e",
+      "display_sha256": "e5b7f9053307bac15d21ec8844c78b08e6b21d2c468ac685ad5a05ee6fee4bf7",
       "verse_starts_sha256": "6065d81bbc23cc56fe1a0c4b0ec76ad099f05696ed7ec82713784ff16c25ac9e",
-      "slot_words_sha256": "90db97b96efce35575b416864336fc840cf59b8b489ab95efede80852eadc636"
+      "slot_words_sha256": "528487e377f0ad2872b8731c7cbded0758380308735caf6d2374bee059a8f6d6"
     },
     {
       "code": "TIT",

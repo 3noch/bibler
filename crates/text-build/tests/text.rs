@@ -228,6 +228,19 @@ fn net_landmarks() {
     assert!(words("EXO", 5, 15).starts_with("The Israelite foremen went"), "a `\\v` line's text on the next line");
     assert_eq!(words("MAT", 17, 21), "", "an omitted verse (the NET's [[EMPTY]] note) is an empty slot");
     assert!(words("ECC", 2, 1).starts_with("I thought to myself, “Come now,"), "the fix to Ecclesiastes 2:1");
+    // Text the export dropped at map-linked place names, restored (src/net_fixes.rs).
+    assert_eq!(
+        words("MAT", 2, 1),
+        "After Jesus was born in Bethlehem in Judea, in the time of King Herod, wise men from the East came to Jerusalem"
+    );
+    assert!(words("MAT", 2, 2).starts_with("saying, “Where is the one"));
+    assert!(words("JOS", 10, 1).contains(
+        "king of Jerusalem, heard how Joshua captured Ai and annihilated it and its king as he did Jericho and its \
+         king. He also heard"
+    ));
+    assert_eq!(words("MAT", 15, 21), "After going out from there, Jesus went to the region of Tyre and Sidon.");
+    assert!(words("JOS", 7, 2).contains("east of Bethel) and instructed them"), "the `)` eBible kept closes up");
+    assert!(words("JER", 24, 1).contains("the leaders of Judah from Jerusalem, along with"), "before the comma");
     let (s, _) = t.interval(book("ECC"), 2, 1);
     assert!(t.headings.iter().any(|h| h.at == s && h.text == "Futility of Self-Indulgent Pleasure"));
     assert!(t.headings.iter().all(|h| !h.text.is_empty() && !h.text.contains('\\')));
