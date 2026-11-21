@@ -70,7 +70,10 @@ current verse:
 4. Remove `¶` (recorded as the slot's pilcrow flag; it only ever appears before the verse's first token).
 5. Split on whitespace and **after each hyphen** (decided 2026-10-12, so either half of `Beth-el` can be tagged):
    `Beth-el` = `Beth-` + `el`, and `Beth-` is flagged `joined` (displayed with no space after it). Every non-empty
-   piece is one token, punctuation attached (`heaven,` `LORD’s` `sin—;` `(for`); the em dash does not split. A
+   piece is one token, punctuation attached (`heaven,` `LORD’s` `sin—;` `(for`). An **em dash between words** splits
+   too (2026-11-21; the BSB's `truth—and`, 2 John 1): when a letter, digit or opening mark `“ ‘ ( [` follows it
+   directly, the dash ends the token before, flagged `joined` like a hyphen (`truth—` + `and`); followed by a space
+   or closing punctuation it stays in its word (`sin—;`, `said—”`). A
    token needs a letter or digit (the BSB writes numbers as numerals: `130`), and a hyphen must be followed by more
    of the word (both checked by the build). KJV has 785 hyphenated words, which become 1,593 tokens. Two kinds of
    punctuation-only piece are joined to a word instead (none occur in the KJV): right after a footnote that
@@ -93,7 +96,7 @@ Any other marker inside a verse is a build error, so source surprises surface in
   \sc Lord\sc*").
 - No flag but must balance: `\bd` (bold) and `\qt` (the NET's Old Testament quotations in the New).
 - `words_of_jesus`: inside `\wj`.
-- `joined` (a list of ordinals, not runs): the token ends with a hyphen and is followed by no space.
+- `joined` (a list of ordinals, not runs): the token ends with a hyphen or an em dash and is followed by no space.
 
 Verified on the source: no markup boundary falls between two letters of one token, so the flags are exact for
 letters. (360 italic spans include trailing punctuation; the flag ignores punctuation.)

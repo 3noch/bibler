@@ -537,6 +537,10 @@ impl Builder {
         let mut cur_letter = false;
         // Just split at a hyphen: the next word must follow without a space.
         let mut joining = false;
+        // The current word ends with an em dash (`truth—and`, BSB 2 John 1): if a word follows with no space, the
+        // dash ends this word (shown with no space after, like a hyphen's `JOINED`) and the next is a word of its own;
+        // if a space or closing punctuation follows (`sin—;`, `said—”`), the dash simply stays in the word.
+        let mut dash = false;
         // Just after a footnote that followed a space (`Sea \f …\f*).` in the BSB): punctuation from here up to the
         // next space belongs to the word before the note.
         let mut after_note = false;
@@ -665,11 +669,16 @@ impl Builder {
                 if joining {
                     return Err(format!("{here}: hyphen before a space"));
                 }
+                dash = false;
                 flush(&mut self.text, &mut cur, &mut cur_flags, &mut cur_letter, after_note, &mut lead)?;
                 after_note = false;
                 continue;
             }
             joining = false;
+            if std::mem::take(&mut dash) && (c.is_alphanumeric() || matches!(c, '“' | '‘' | '(' | '[')) {
+                cur_flags |= JOINED;
+                flush(&mut self.text, &mut cur, &mut cur_flags, &mut cur_letter, after_note, &mut lead)?;
+            }
             cur.push(c);
             if c.is_alphanumeric() {
                 // A letter or digit (the BSB writes numbers as numerals: "130 years").
@@ -681,6 +690,9 @@ impl Builder {
                 cur_flags |= JOINED;
                 flush(&mut self.text, &mut cur, &mut cur_flags, &mut cur_letter, after_note, &mut lead)?;
                 joining = true;
+            }
+            if c == '—' && cur_letter {
+                dash = true;
             }
         }
         if joining {

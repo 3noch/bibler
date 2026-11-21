@@ -15,7 +15,9 @@ displayed text equals v1's token stream book by book.
 - **Ordinals are addresses** (2026-10-12): `book << 24 | chapter << 16 | verse << 8 | word` (`make_ord`); intervals
   tile, so an end is the next word's ordinal or the book's end (`Text::end_after_word`). 8-bit limits are checked
   by the build. See `docs/text-format.md`.
-- **Hyphens split words** (2026-10-12): `Beth-el` = `Beth-` (flag `JOINED`, book JSON `joined`) + `el`.
+- **Hyphens split words** (2026-10-12): `Beth-el` = `Beth-` (flag `JOINED`, book JSON `joined`) + `el`. So does an
+  em dash between words (2026-11-21): `truth—and` = `truth—` (`JOINED`) + `and`; not before a space or closing
+  punctuation (`sin—;`). It changed the BSB's tokens (the displayed text and verse starts are unchanged).
 
 - **Verse slot 0 exists in every chapter**; the source has Psalm titles as `\d` (116, 1,034 tokens), so no patch
   file was needed. `Ps 3:0` and `Ps 3:title` should parse; formatter renders slot 0 as `Ps 3:title`.

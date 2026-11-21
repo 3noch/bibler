@@ -169,7 +169,7 @@ or the book's end, never `last + 1` inside a book, so neighbouring verses still 
 the server requires the end to be a word of the start's book or that book's end, and the client cuts strokes and
 selections with `TextIndex.byBook` (one tagging per book, one undo step). JS must use
 `bookIdOf`/`makeOrd`, never `>>` (ids >= 128 exceed int32). ~791k words in KJV; **hyphens split words**
-(`Beth-` + `el`, the first part flagged `joined`).
+(`Beth-` + `el`, the first part flagged `joined`), and so do em dashes between words (`truth—` + `and`, 2026-11-21).
 Anchors are keyed by `text_id` (versioned: `kjv-1769-v2`, `bsb-2026-v1`); the client shows only the taggings of the
 text being read (decided with the user 2026-10-23: tags made in one translation don't show in another, for now; both
 share verse addresses, so projecting by verse is the natural later step).

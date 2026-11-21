@@ -483,6 +483,22 @@ fn hyphens_split_words() {
 }
 
 #[test]
+fn em_dashes_between_words_split_them() {
+    // A word follows the dash (also through a marker, or after an opening quote): split, the dash ending the first
+    // part, shown joined. A space or closing punctuation follows: the dash stays in its word.
+    let t = synth("\\c 1\n\\v 1 truth—\\w and|strong=\"G2532\"\\w* lady—“Come sin—; said—” then away— and\n").unwrap();
+    assert_eq!(t.words, ["truth—", "and", "lady—", "“Come", "sin—;", "said—”", "then", "away—", "and"]);
+    assert_eq!(t.flags, [8, 0, 8, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(t.display_words(&t.books[0]), ["truth—and", "lady—“Come", "sin—;", "said—”", "then", "away—", "and"]);
+    // 2 John 1 in the BSB (the report): "the truth—and not I alone".
+    let bsb = bsb();
+    let (s, e) = bsb.interval(bsb.books.iter().position(|b| b.code == "2JN").unwrap(), 1, 1);
+    let words: Vec<&str> = (s..e).filter_map(|o| bsb.word(o)).collect();
+    let i = words.iter().position(|&w| w == "truth—").unwrap();
+    assert_eq!(&words[i..i + 3], ["truth—", "and", "not"]);
+}
+
+#[test]
 fn flag_runs_cross_verses() {
     let t = synth("\\c 1\n\\v 1 a \\wj b\\wj*\n\\v 2 \\wj c\\wj* d\n").unwrap();
     assert_eq!(t.flags, [0, 4, 4, 0]);
