@@ -5,14 +5,15 @@ import { intervalOf, openTagStore, type Tag, type TagStore } from "./store.ts";
 import { Bible, type Nav } from "./Bible.tsx";
 import { NearbyPanel } from "./Nearby.tsx";
 import { LinkedText, RefLinks } from "./Comments.tsx";
-import { layout } from "./reading.ts";
+import { layout, showRsvpButton } from "./reading.ts";
 import { NoteOpener, type OpenNote } from "./Verse.tsx";
 import { Omnibox, ResultList, SearchPanel, type Chip } from "./Search.tsx";
 import { TagsSheet } from "./Tags.tsx";
 import { Menu } from "./Menu.tsx";
 import { SpaceButton, SpacesCard } from "./Groups.tsx";
 import { UpdateNotice } from "./Update.tsx";
-import { BackIcon, BrushIcon, CloseIcon, EraserIcon, MenuIcon, PencilIcon, PlusIcon, RedoIcon, TagsIcon, UndoIcon } from "./icons.tsx";
+import { RsvpReader } from "./Rsvp.tsx";
+import { BackIcon, BrushIcon, CloseIcon, EraserIcon, MenuIcon, PencilIcon, PlusIcon, RedoIcon, SpeedReadIcon, TagsIcon, UndoIcon } from "./icons.tsx";
 import { ulid } from "./ulid.ts";
 
 /** This tab's reading-history entry (App's `reading`). */
@@ -418,6 +419,7 @@ function Main(props: {
   };
 
   const onKey = (e: KeyboardEvent) => {
+    if (rsvpStart() !== null) return; // speed-reader owns keyboard while open
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
     const mod = e.metaKey || e.ctrlKey;
@@ -452,6 +454,9 @@ function Main(props: {
     } else if (key === "/" || key === "g") {
       e.preventDefault();
       document.querySelector<HTMLInputElement>(".omnibox input")?.focus();
+    } else if (key === "r") {
+      e.preventDefault();
+      openRsvp();
     }
   };
   onMount(() => {
@@ -476,6 +481,17 @@ function Main(props: {
 
   /** The translator's note open in a popover (a tapped † in the text). */
   const [note, setNote] = createSignal<OpenNote | null>(null);
+  /** Starting ordinal when speed-reader (RSVP) mode is open; null when closed. */
+  const [rsvpStart, setRsvpStart] = createSignal<number | null>(null);
+  const openRsvp = () => {
+    setNote(null);
+    setMenuOpen(false);
+    setHelp(false);
+    setSpacesOpen(false);
+    stopPainting();
+    const start = topVerse() ?? index.verseStart[index.chapterFirstVerse[here()]!]!;
+    setRsvpStart(start);
+  };
 
   return (
     <RefLinks.Provider value={{ index, href: (iv) => hashOf(props.text.info, formatInterval(index, iv)), go: openRef }}>
@@ -515,6 +531,11 @@ function Main(props: {
           onBack={() => history.back()}
         />
         <div class="actions">
+          <Show when={showRsvpButton()}>
+            <button class="icon tip" data-tip="Speed reader (R)" onClick={openRsvp} title="Speed reader (R)" aria-label="Speed reader">
+              <SpeedReadIcon />
+            </button>
+          </Show>
           <Show when={store.mode === "local"} fallback={<SyncDot store={store} />}>
             <button class="local-badge" onClick={() => setHelp((h) => !h)} title="Your tags are only stored in this browser. Click for details.">
               <span aria-hidden="true">⚠</span> <span class="local-text">Local only</span>
@@ -571,6 +592,7 @@ function Main(props: {
             setSpacesOpen(false);
             setHelp(true);
           }}
+          onRsvp={openRsvp}
           onReading={(change) => {
             // The verse at the top stays there (the menu stays open, to try another size). A second change soon
             // after keeps the same verse: the first one's scroll back to it may not have happened yet.
@@ -590,6 +612,21 @@ function Main(props: {
       </Show>
       <Show when={spacesOpen()}>
         <SpacesCard store={store} onClose={() => setSpacesOpen(false)} />
+      </Show>
+      <Show when={rsvpStart() !== null}>
+        <RsvpReader
+          text={props.text}
+          store={store}
+          startOrd={rsvpStart()!}
+          onExit={(ord) => {
+            const started = rsvpStart();
+            setRsvpStart(null);
+            if (started === null || ord !== started) {
+              goTo(chapterOf(ord), null, ord);
+              onPosition(ord);
+            }
+          }}
+        />
       </Show>
 
       <main class="page">
@@ -783,7 +820,7 @@ function Help(props: { local: boolean; onClose: () => void }) {
         <dt>Keys</dt>
         <dd>
           <kbd>1</kbd>–<kbd>9</kbd> tags · <kbd>E</kbd> eraser · <kbd>/</kbd> go to or search · <kbd>[</kbd> <kbd>]</kbd> chapters ·{" "}
-          <kbd>⌘Z</kbd> undo
+          <kbd>R</kbd> speed reader · <kbd>⌘Z</kbd> undo
         </dd>
       </dl>
     </div>

@@ -9,7 +9,7 @@ import type { TextInfo } from "./text.ts";
 import { AccountSection } from "./Account.tsx";
 import { Version } from "./Version.tsx";
 import { FONTS, SIZES, awake, font, layout, resetSize, setAwake, setFont, setLayout, size, stepSize } from "./reading.ts";
-import { BackIcon, CheckIcon, CloseIcon, CloudIcon, ForwardIcon, GroupIcon, HelpIcon, NextIcon, OfflineIcon } from "./icons.tsx";
+import { BackIcon, CheckIcon, CloseIcon, CloudIcon, ForwardIcon, GroupIcon, HelpIcon, NextIcon, OfflineIcon, SpeedReadIcon } from "./icons.tsx";
 
 export function Menu(props: {
   store: TagStore;
@@ -32,6 +32,8 @@ export function Menu(props: {
   onBack: () => void;
   onForward: () => void;
   onHelp: () => void;
+  /** Open speed-reader (RSVP) mode at the current place. */
+  onRsvp: () => void;
   /** Change how the text looks, keeping the verse at the top. */
   onReading: (change: () => void) => void;
   onClose: () => void;
@@ -54,6 +56,15 @@ export function Menu(props: {
               <ForwardIcon />
             </button>
             <span class="menu-tools-gap" />
+            <button
+              class="icon tip"
+              data-tip="Speed reader (R)"
+              onClick={props.onRsvp}
+              aria-label="Speed reader"
+              title="Speed reader (R)"
+            >
+              <SpeedReadIcon />
+            </button>
             <button
               class="icon text-icon"
               aria-pressed={reading()}

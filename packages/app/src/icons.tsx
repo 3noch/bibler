@@ -65,3 +65,22 @@ export const EyeIcon = () => <Icon><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 
 export const EyeOffIcon = () => <Icon><path d="M10.7 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3.1M6.6 6.6A16.5 16.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" /><path d="m2 2 20 20" /></Icon>;
 export const GroupIcon = () => <Icon><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14a6.5 6.5 0 0 1 3 6" /></Icon>;
 export const CopyIcon = () => <Icon><rect x="8" y="8" width="13" height="13" rx="2" /><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" /></Icon>;
+export const SpeedReadIcon = () => (
+  <Icon>
+    <path d="M4 7h7M4 12h5M4 17h7" />
+    <path d="m14 8 6 4-6 4V8Z" />
+  </Icon>
+);
+export const PlayIcon = () => <Icon><path d="m7 4 13 8-13 8V4Z" fill="currentColor" /></Icon>;
+export const PauseIcon = () => <Icon><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" /><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" /></Icon>;
+export const SkipBackIcon = () => <Icon><path d="M19 18 11 12l8-6v12Z" /><path d="M11 18 3 12l8-6v12Z" /></Icon>;
+export const SkipForwardIcon = () => <Icon><path d="m5 18 8-6-8-6v12Z" /><path d="m13 18 8-6-8-6v12Z" /></Icon>;
+export const Prev2Icon = () => <Icon><path d="m11 17-5-5 5-5M18 17l-5-5 5-5" /></Icon>;
+export const Next2Icon = () => <Icon><path d="m6 17 5-5-5-5M13 17l5-5-5-5" /></Icon>;
+export const SlidersIcon = () => (
+  <Icon>
+    <path d="M4 7h16M4 17h16" />
+    <circle cx="9" cy="7" r="2.5" fill="var(--surface)" />
+    <circle cx="15" cy="17" r="2.5" fill="var(--surface)" />
+  </Icon>
+);

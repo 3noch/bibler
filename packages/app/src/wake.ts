@@ -44,6 +44,11 @@ function activity() {
   idle = window.setTimeout(release, IDLE_MS);
 }
 
+/** Count programmatic reading (e.g. RSVP playback) as activity so the screen stays awake without touches. */
+export function pokeAwake() {
+  activity();
+}
+
 /** Start keeping the screen on while the user reads (once, at startup). */
 export function keepAwakeWhileReading() {
   for (const ev of ["scroll", "wheel", "pointerdown", "keydown", "touchstart"]) addEventListener(ev, activity, { passive: true });
