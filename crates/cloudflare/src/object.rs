@@ -36,6 +36,18 @@ use worker::{
     WebSocketIncomingMessage, WebSocketPair,
 };
 
+/// Whether this object's SQLite schema exists and has been migrated to [`space::SCHEMA_VERSION`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Schema {
+    /// Not yet checked (or a migration failed and was rolled back; re-checked before answering any request, so a
+    /// failed migration never masquerades as an empty space).
+    Unknown,
+    /// No tables yet (nothing was ever written); reads answer as an empty space without writing.
+    Empty,
+    /// Schema exists and is at [`space::SCHEMA_VERSION`].
+    Ready,
+}
+
 #[durable_object]
 pub struct Space {
     state: State,
@@ -44,8 +56,8 @@ pub struct Space {
     /// `ctx.storage` and its `transactionSync` (workers-rs doesn't wrap it), for [`Space::atomic`].
     storage: JsValue,
     transaction_sync: js_sys::Function,
-    /// The schema exists (something was written); see the module docs.
-    created: Cell<bool>,
+    /// Schema state; see [`Schema`] and the module docs.
+    schema: Cell<Schema>,
     /// How long changes stay replayable: `space::RETENTION_MS`, or the `RETENTION_MS` var (tests).
     retention_ms: i64,
     /// Clients below this protocol version get `outdated`: `api::protocol::MIN_CLIENT_PROTOCOL`, or the
@@ -87,15 +99,6 @@ impl DurableObject for Space {
         let db = Sql(state.storage().sql());
         let retention_ms =
             env.var("RETENTION_MS").ok().and_then(|v| v.to_string().parse().ok()).unwrap_or(space::RETENTION_MS);
-        let created = match has_schema(&db) {
-            // Run it anyway: it migrates an older schema.
-            Ok(true) => space::init(&db).map(|()| true),
-            other => other,
-        };
-        let created = Cell::new(created.unwrap_or_else(|e| {
-            worker::console_error!("space schema: {e}");
-            false
-        }));
         // The runtime answers pings without waking the object; the answer is fixed per deploy (`client`).
         let pong = ServerMsg::Pong { client: client() }.json();
         match worker::WebSocketRequestResponsePair::new(api::protocol::PING, &pong) {
@@ -107,7 +110,20 @@ impl DurableObject for Space {
             .ok()
             .and_then(|v| v.to_string().parse().ok())
             .unwrap_or(api::protocol::MIN_CLIENT_PROTOCOL);
-        Space { state, env, db, storage, transaction_sync, created, retention_ms, min_client_protocol }
+        let space = Space {
+            state,
+            env,
+            db,
+            storage,
+            transaction_sync,
+            schema: Cell::new(Schema::Unknown),
+            retention_ms,
+            min_client_protocol,
+        };
+        if let Err(e) = space.probe() {
+            worker::console_error!("space schema: {e}");
+        }
+        space
     }
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
@@ -146,7 +162,7 @@ impl DurableObject for Space {
             "/export" => {
                 let owner = url.query_pairs().find(|(k, _)| k == "owner").map(|(_, v)| v.into_owned());
                 let Some(owner) = owner else { return Response::error("no owner", 400) };
-                if !self.created.get() {
+                if !self.probe().map_err(rust)? {
                     return Response::from_json(&Vec::<Row>::new());
                 }
                 Response::from_json(&space::export(&self.db, &owner).map_err(rust)?)
@@ -159,17 +175,19 @@ impl DurableObject for Space {
                 }
                 // Left the group: their reading history here goes too.
                 let space = url.query_pairs().find(|(k, _)| k == "space").map(|(_, v)| v.into_owned());
-                if let (Some(space), true) = (space, self.created.get()) {
-                    let db = crate::D1Accounts(self.env.d1("ACCOUNTS")?);
-                    if api::groups::role_of(&db, &space, &owner).await.map_err(rust)?.is_none() {
-                        space::forget_history(&self.db, &owner).map_err(rust)?;
+                if let Some(space) = space {
+                    if self.probe().map_err(rust)? {
+                        let db = crate::D1Accounts(self.env.d1("ACCOUNTS")?);
+                        if api::groups::role_of(&db, &space, &owner).await.map_err(rust)?.is_none() {
+                            space::forget_history(&self.db, &owner).map_err(rust)?;
+                        }
                     }
                 }
                 Response::ok("")
             }
             "/reassign" => {
                 let r: Reassign = req.json().await?;
-                if !self.created.get() {
+                if !self.probe().map_err(rust)? {
                     return Response::ok(""); // no comments to reassign
                 }
                 let now = now_ms();
@@ -239,7 +257,7 @@ impl Space {
                 First::Hello(hello) => {
                     // One event: nothing else runs between deciding on a reset and replaying (`api::sync::catch_up`).
                     let mut delivered = Ok(());
-                    let db = self.created.get().then_some(&self.db);
+                    let db = self.probe().map_err(rust)?.then_some(&self.db);
                     api::sync::catch_up(db, &socket.space, &hello, client(), |frame| {
                         if delivered.is_ok() {
                             delivered = ws.send_with_str(frame);
@@ -291,11 +309,29 @@ impl Space {
         }
     }
 
-    /// Create the schema before the first write.
+    /// Whether this object has a schema, migrating an older one atomically if it does. Leaves `schema` as
+    /// `Unknown` on failure, so a failed migration is retried (or surfaces as an error) instead of looking empty.
+    fn probe(&self) -> std::result::Result<bool, space::Error> {
+        match self.schema.get() {
+            Schema::Ready => Ok(true),
+            Schema::Empty => Ok(false),
+            Schema::Unknown => {
+                if !has_schema(&self.db)? {
+                    self.schema.set(Schema::Empty);
+                    return Ok(false);
+                }
+                self.atomic(space::init)?;
+                self.schema.set(Schema::Ready);
+                Ok(true)
+            }
+        }
+    }
+
+    /// Create (or migrate) the schema before the first write.
     fn create(&self) -> Result<()> {
-        if !self.created.get() {
+        if self.schema.get() != Schema::Ready {
             self.atomic(space::init).map_err(rust)?;
-            self.created.set(true);
+            self.schema.set(Schema::Ready);
         }
         Ok(())
     }

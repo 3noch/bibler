@@ -258,15 +258,29 @@ fn migrate(db: &impl Db, to: i64) -> Result<(), Error> {
 }
 
 /// v3's data step: give rows written by changes that aren't pruned their seq (the others keep 0: their last change is
-/// gone), then collect what that already allows.
+/// gone), then collect what that already allows. Reads changes in pages so a large space doesn't load every payload
+/// at once.
 fn mark_changed_rows(db: &impl Db) -> Result<(), Error> {
+    const PAGE: usize = 256;
     let through = pruned_through(db)?;
-    for r in db.query("SELECT seq, payload FROM changes WHERE seq > ? ORDER BY seq", &[through.into()])? {
-        let change = parse_change(text(&r[1])?)?;
-        for rc in &change.rows {
-            if let Some((table, id)) = table_and_id(&rc.after) {
-                db.exec(&format!("UPDATE {table} SET changed_seq = ? WHERE id = ?"), &[change.seq.into(), id.into()])?;
+    let mut after = through;
+    loop {
+        let rows = db.query(
+            "SELECT seq, payload FROM changes WHERE seq > ? ORDER BY seq LIMIT ?",
+            &[after.into(), (PAGE as u64).into()],
+        )?;
+        for r in &rows {
+            let seq = u64::try_from(int(&r[0])?).map_err(|e| e.to_string())?;
+            let change = parse_change(text(&r[1])?)?;
+            for rc in &change.rows {
+                if let Some((table, id)) = table_and_id(&rc.after) {
+                    db.exec(&format!("UPDATE {table} SET changed_seq = ? WHERE id = ?"), &[seq.into(), id.into()])?;
+                }
             }
+            after = seq;
+        }
+        if rows.len() < PAGE {
+            break;
         }
     }
     collect(db, -1, i64::try_from(through).map_err(|e| e.to_string())?)
@@ -1125,7 +1139,7 @@ pub fn merge(db: &impl Db, owner: &str, from: &str, rows: &[Row], now: i64) -> R
             }
             Row::Palette(p) => {
                 let src = Rows { db, owner, err: RefCell::new(None) };
-                let mut tags = src.palette().map(|p| p.tags).unwrap_or_default();
+                let mut tags = src.palette().map_or_default(|p| p.tags);
                 if let Some(e) = src.err.into_inner() {
                     return Err(e);
                 }

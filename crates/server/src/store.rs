@@ -148,7 +148,9 @@ fn space_path(dir: &Path, id: &str) -> Result<PathBuf, space::Error> {
 
 fn open_space(dir: &Path, id: &str) -> Result<Connection, space::Error> {
     let conn = connect(&space_path(dir, id)?)?;
-    space::init(&conn)?;
+    let tx = conn.unchecked_transaction().map_err(space::sqlite_error)?;
+    space::init(&*tx)?;
+    tx.commit().map_err(space::sqlite_error)?;
     Ok(conn)
 }
 

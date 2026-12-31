@@ -209,6 +209,48 @@ fn a_version_2_space_is_migrated_and_collected() {
 }
 
 #[test]
+fn version_2_migration_marks_rows_across_multiple_change_pages() {
+    // More than one page (256) of unpruned changes: rows written in later pages must still get their seq.
+    let db = Connection::open_in_memory().unwrap();
+    for s in SCHEMA {
+        db.execute_batch(s).unwrap();
+    }
+    db.execute_batch(
+        "ALTER TABLE comments ADD COLUMN author_id TEXT; UPDATE meta SET value = '2' WHERE key = 'schema';
+         INSERT INTO members VALUES ('me', 0);
+         INSERT INTO tags (id, owner_id, name, color, created_at, updated_at) VALUES ('T', 'me', 'T', '#000', 0, 0);",
+    )
+    .unwrap();
+    let total = 300_i64;
+    for seq in 1..=total {
+        let id = format!("g{seq}");
+        let start = u32::try_from(seq * 2).unwrap();
+        let end = start + 1;
+        db.execute(
+            "INSERT INTO taggings VALUES (?, 'me', 'T', 'kjv', ?, ?, 0, NULL, NULL)",
+            rusqlite::params![id, start, end],
+        )
+        .unwrap();
+        let after = json!({"table": "tagging", "id": id, "tag": "T", "text_id": "kjv", "start": start, "end": end,
+                           "created_at": 0, "deleted_at": null, "merged_into": null});
+        let change = json!({"seq": seq, "op_id": format!("o{seq}"), "kind": "paint", "rows": [{"before": null, "after": after}]});
+        db.execute(
+            "INSERT INTO changes VALUES (?, 'me', ?, 'paint', ?, 1)",
+            rusqlite::params![seq, format!("o{seq}"), change.to_string()],
+        )
+        .unwrap();
+    }
+    init(&db).unwrap();
+    for seq in [1_i64, 256, 257, total] {
+        let got: i64 =
+            db.query_row("SELECT changed_seq FROM taggings WHERE id = ?", [format!("g{seq}")], |r| r.get(0)).unwrap();
+        assert_eq!(got, seq);
+    }
+    let live: i64 = db.query_row("SELECT live_taggings FROM members WHERE owner_id = 'me'", [], |r| r.get(0)).unwrap();
+    assert_eq!(live, total);
+}
+
+#[test]
 fn a_deleted_tag_stays_while_a_tagging_of_it_does() {
     // Deleting a tag leaves its comments on the tombstoned taggings (undo brings them back): the comment keeps its
     // tagging, and the tagging its tag.

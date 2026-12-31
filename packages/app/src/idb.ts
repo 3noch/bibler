@@ -62,17 +62,27 @@ export async function getBase(key: string): Promise<BaseRecord | undefined> {
 export async function putBase(key: string, base: BaseRecord, force: boolean): Promise<boolean> {
   const d = await open();
   if (!d) return false;
-  const tx = d.transaction(STORE, "readwrite");
-  const store = tx.objectStore(STORE);
-  const old = (await done(store.get(key))) as BaseRecord | undefined;
-  const behind = !old || old.owner !== base.owner || old.seq < base.seq || (old.seq === base.seq && (old.lastOp ?? null) !== (base.lastOp ?? null));
-  if (!force && !behind) return false;
-  store.put(base, key);
-  await new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve();
+  return new Promise<boolean>((resolve, reject) => {
+    const tx = d.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
+    let wrote = false;
+    tx.oncomplete = () => resolve(wrote);
     tx.onerror = tx.onabort = () => reject(tx.error);
+    // Keep the get -> put inside `onsuccess` rather than across an `await` so the transaction can't auto-commit
+    // between them in any browser.
+    const get = store.get(key);
+    get.onsuccess = () => {
+      const old = get.result as BaseRecord | undefined;
+      const behind =
+        !old ||
+        old.owner !== base.owner ||
+        old.seq < base.seq ||
+        (old.seq === base.seq && (old.lastOp ?? null) !== (base.lastOp ?? null));
+      if (!force && !behind) return;
+      wrote = true;
+      store.put(base, key);
+    };
   });
-  return true;
 }
 
 /** Forget every cached base (signing out). */
