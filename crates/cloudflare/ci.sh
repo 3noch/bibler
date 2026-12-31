@@ -26,12 +26,14 @@ if ! command -v cargo >/dev/null; then
     aarch64 | arm64) target=aarch64-unknown-linux-gnu sum=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;;
     *) echo "no pinned rustup-init for $(uname -m)" >&2 && exit 1 ;;
   esac
-  init=$(mktemp)
+  # rustup-init is a multi-call binary that checks argv[0]: it must be named `rustup-init` (not `tmp.XXXXXX`).
+  dir=$(mktemp -d)
+  init="$dir/rustup-init"
   curl --proto '=https' --tlsv1.2 -sSfo "$init" "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$target/rustup-init"
-  echo "$sum  $init" | sha256sum -c - >/dev/null || { echo "rustup-init checksum mismatch" >&2; exit 1; }
+  echo "$sum  $init" | sha256sum -c - >/dev/null || { echo "rustup-init checksum mismatch" >&2; rm -rf "$dir"; exit 1; }
   chmod +x "$init"
   "$init" -y --profile minimal --default-toolchain none
-  rm -f "$init"
+  rm -rf "$dir"
   # shellcheck disable=SC1091
   . "${CARGO_HOME:-$HOME/.cargo}/env"
 fi
