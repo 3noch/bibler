@@ -500,7 +500,7 @@ impl Builder {
         // The NET labels its notes and the translations they cite (`\\fr 43:13 \\fl Translator's Note \\ft …
         // (so \\fl KJV\\ft , \\+fl NASB\\ft )`): the label isn't part of the reference.
         let reference = reference.split_once("\\fl ").map_or(reference.clone(), |(r, _)| r.trim().to_string());
-        let ft = body.split_once("\\ft ").map(|(_, t)| t).unwrap_or_default();
+        let ft = body.split_once("\\ft ").map_or_default(|(_, t)| t);
         if ft.replace("\\+fl ", "").replace("\\fl ", "").replace("\\ft ", "").contains("\\f") {
             return Err(format!("{here}: unexpected footnote marker in footnote: {body:?}"));
         }
@@ -857,7 +857,7 @@ pub fn build(src: &Path, fixes: &[Fix]) -> Result<Text, String> {
 
     for path in source_files(src)? {
         let mut raw = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let stem = path.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default();
+        let stem = path.file_stem().map_or_default(|s| s.to_string_lossy());
         for fix in fixes.iter().filter(|f| stem.starts_with(f.file)) {
             if raw.matches(fix.from).count() != 1 {
                 return Err(format!("{stem}: a fix no longer matches exactly once: {:?} ({})", fix.from, fix.why));

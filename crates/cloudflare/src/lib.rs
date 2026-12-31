@@ -346,7 +346,7 @@ fn redirect(to: &str, cookies: &[String]) -> Result<Response> {
 /// `GET /api/auth/google?return=#hash`: off to Google's consent screen.
 fn google_start(req: &Request, env: &Env) -> Result<Response> {
     let Some(g) = google_config(env)? else { return Response::error("sign-in is not configured", 404) };
-    let ret = req.url()?.query_pairs().find(|(k, _)| k == "return").map(|(_, v)| v.into_owned()).unwrap_or_default();
+    let ret = req.url()?.query_pairs().find(|(k, _)| k == "return").map_or_default(|(_, v)| v.into_owned());
     let (url, flow) = google::start(&g, &callback_url(req, env)?, &ret).map_err(object::rust)?;
     redirect(&url, &[google::flow_cookie(&flow, 600, secure(req))])
 }
