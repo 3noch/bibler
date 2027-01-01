@@ -12,8 +12,7 @@
 #   make cloudflare-dev     the Cloudflare deployment run locally by wrangler (Worker + D1 + Durable Objects, data in
 #                           crates/cloudflare/.wrangler/) on http://localhost:8787
 #   make cloudflare-test    end-to-end tests of it (wrangler dev, throwaway state, fake Google)
-#   make cloudflare-qa      deploy the QA copy to its workers.dev address (own data; one-time setup in README.md)
-#   make cloudflare-deploy  deploy production to its custom domain (one-time setup in README.md)
+#   make cloudflare-deploy  deploy the `bibler` Worker to Cloudflare (one-time setup in README.md)
 
 SHELL := bash
 # Every text (crates/text-build SOURCES) in build/text/<text_id>/, listed in build/text/texts.json.
@@ -25,7 +24,7 @@ DEV_DATA := --data build/dev-data $(if $(wildcard build/dev.db),--migrate-from b
 SERVE_DATA := --data build/serve-data $(if $(wildcard build/serve.db),--migrate-from build/serve.db)
 
 .PHONY: audit dev dev-server dev-client serve build client server text test test-rust test-ts check fmt nix clean node-check pages pages-serve \
-  cloudflare-assets cloudflare-dev cloudflare-deploy cloudflare-qa cloudflare-test
+  cloudflare-assets cloudflare-dev cloudflare-deploy cloudflare-test
 
 # Ctrl-C (or either process ending) stops both. The trap clears itself first: `kill 0` signals this shell too, and a
 # trap that ran again on that TERM recursed until bash 5 crashed (a segfault that left the server or Vite running).
@@ -133,13 +132,7 @@ cloudflare-dev: cloudflare-assets $(WORKER_BUILD)
 cloudflare-test: cloudflare-assets $(WORKER_BUILD)
 	PATH="$(CURDIR)/build/tools/bin:$$PATH" crates/cloudflare/test/run.sh
 
-cloudflare-qa: cloudflare-assets $(WORKER_BUILD)
-	$(WRANGLER) d1 migrations apply ACCOUNTS --remote --env qa
-	$(WRANGLER) deploy --env qa
-
-# Production serves only its custom domain (wrangler.toml `routes`), so refuse until one is set.
 cloudflare-deploy: cloudflare-assets $(WORKER_BUILD)
-	@grep -q '^routes' crates/cloudflare/wrangler.toml || { echo "Set production's domain (routes) in crates/cloudflare/wrangler.toml first; for QA use make cloudflare-qa"; exit 1; }
 	$(WRANGLER) d1 migrations apply ACCOUNTS --remote
 	$(WRANGLER) deploy
 

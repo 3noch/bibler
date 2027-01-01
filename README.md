@@ -43,32 +43,23 @@ make dev       # http://localhost:5173
   ```
 
 - **Cloudflare** (free plan; Workers + D1 + Durable Objects, one database per user or group). Needs `wrangler`
-  (in `nix-shell`) and a Cloudflare account. There are two deployments that share no data, sessions or links:
-  **QA** on its free `*.workers.dev` address and **production** on your own domain only.
+  (in `nix-shell`) and a Cloudflare account.
   ```sh
   cd crates/cloudflare
   wrangler login
-  wrangler d1 create bible-tags-qa-accounts   # QA: put the id into wrangler.toml under [env.qa]
-  wrangler d1 create bible-tags-accounts      # production: put the id into the top-level [[d1_databases]]
+  wrangler d1 create bible-tags-qa-accounts   # put the id into wrangler.toml under [[d1_databases]]
   ```
-  - The accounts database's tables come from `crates/cloudflare/migrations/` (D1 migrations): `make cloudflare-qa`,
-    `make cloudflare-deploy` and `ci.sh deploy` apply any new ones before deploying (`make cloudflare-dev` and the
-    tests apply them locally). The API token a Workers Build uses needs D1 edit permission for that step.
-  - QA: `make cloudflare-qa` from the repo root; it prints the `bible-tags-qa.<subdomain>.workers.dev` URL.
-  - Production: the domain's DNS must be on Cloudflare (register it there, or point its nameservers at
-    Cloudflare). Uncomment `routes` in `wrangler.toml` with your domain, then `make cloudflare-deploy` (it refuses
-    until `routes` is set). Production is never served on workers.dev. Pick the domain before inviting people:
-    sessions, invite links, installed apps and unsynced browser data belong to the address.
-  - Sign-in, per deployment: `wrangler secret put GOOGLE_CLIENT_ID` and `wrangler secret put GOOGLE_CLIENT_SECRET`
-    in `crates/cloudflare` (add `--env qa` for QA), and add `https://<that URL>/api/auth/google/callback` to the
-    OAuth client (below; one client can list both URLs).
+  - The accounts database's tables come from `crates/cloudflare/migrations/` (D1 migrations): `make cloudflare-deploy`
+    and `ci.sh deploy` apply any new ones before deploying (`make cloudflare-dev` and the tests apply them locally).
+    The API token a Workers Build uses needs D1 edit permission for that step.
+  - Deploy: `make cloudflare-deploy` from the repo root; it prints the `bibler.<subdomain>.workers.dev` URL.
+  - Sign-in: `wrangler secret put GOOGLE_CLIENT_ID` and `wrangler secret put GOOGLE_CLIENT_SECRET`
+    in `crates/cloudflare`, and add `https://<that URL>/api/auth/google/callback` to the OAuth client (below).
   - Deploy on push (Cloudflare's Workers Builds; optional, instead of running `make` yourself): in the dashboard,
-    *Workers & Pages → bible-tags-qa → Settings → Build → Connect* this repository, branch `main`, then set
-    *Root directory* `crates/cloudflare`, *Build command* empty, *Deploy command* `./ci.sh deploy --env qa`, and
+    *Workers & Pages → bibler → Settings → Build → Connect* this repository, branch `main`, then set
+    *Root directory* `crates/cloudflare`, *Build command* empty, *Deploy command* `./ci.sh deploy`, and
     turn off builds for non-production branches. `ci.sh` installs Rust (the build image has none), builds with
-    the Makefile and runs wrangler; a build takes several minutes (about 4 on a laptop) since nothing Rust is cached. For production,
-    connect the `bible-tags` Worker the same way with *Deploy command* `./ci.sh deploy` but to a release branch
-    (say `production`), so pushing to `main` updates QA only and releasing is `git push origin main:production`.
+    the Makefile and runs wrangler; a build takes several minutes (about 4 on a laptop) since nothing Rust is cached.
 
 ## Sign in with Google (optional)
 

@@ -2,20 +2,11 @@
 # Build and deploy from Cloudflare's Workers Builds (Cloudflare builds each push itself; setup in README.md).
 # Its build image has Node and npm but no Rust, so this installs the toolchain from rust-toolchain.toml, builds the
 # assets and worker-build with the Makefile, then runs wrangler with the arguments given:
-#   ./ci.sh deploy --env qa         (QA's deploy command; root directory crates/cloudflare)
-#   ./ci.sh deploy                  (production's; refused until wrangler.toml sets routes)
-#   ./ci.sh deploy --env qa --dry-run   (a local trial: builds everything, uploads nothing)
+#   ./ci.sh deploy              (deploy command; root directory crates/cloudflare)
+#   ./ci.sh deploy --dry-run    (a local trial: builds everything, uploads nothing)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 WRANGLER_VERSION=4.148.0
-
-# Production serves only its custom domain (wrangler.toml `routes`): refuse until one is set, like the Makefile's
-# cloudflare-deploy. Checked first so a misconfigured build fails before the long build.
-if [[ "${1:-}" == deploy && " $* " != *" --env"* && " $* " != *" -e "* ]] \
-  && ! grep -q '^routes' crates/cloudflare/wrangler.toml; then
-  echo "Set production's domain (routes) in crates/cloudflare/wrangler.toml first; for QA use ./ci.sh deploy --env qa" >&2
-  exit 1
-fi
 
 # rustup-init, pinned by version and checksum (rather than piping sh.rustup.rs into a shell). To update: the version
 # from https://static.rust-lang.org/rustup/release-stable.toml, each sha256 from the binary itself.
