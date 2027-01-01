@@ -71,6 +71,12 @@ export const LinkIcon = () => (
     <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
   </Icon>
 );
+export const IosShareIcon = () => (
+  <Icon>
+    <path d="M12 3v12M8 7l4-4 4 4" />
+    <path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />
+  </Icon>
+);
 export const SpeedReadIcon = () => (
   <Icon>
     <path d="M4 7h7M4 12h5M4 17h7" />

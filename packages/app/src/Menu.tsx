@@ -8,6 +8,7 @@ import type { TagStore } from "./store.ts";
 import type { TextInfo } from "./text.ts";
 import { AccountSection } from "./Account.tsx";
 import { Version } from "./Version.tsx";
+import { showInstallInMenu } from "./install.ts";
 import { FONTS, SIZES, awake, font, layout, resetSize, setAwake, setFont, setLayout, size, stepSize } from "./reading.ts";
 import { BackIcon, CheckIcon, CloseIcon, CloudIcon, ForwardIcon, GroupIcon, HelpIcon, LinkIcon, NextIcon, OfflineIcon, SpeedReadIcon } from "./icons.tsx";
 
@@ -36,6 +37,8 @@ export function Menu(props: {
   onRsvp: () => void;
   /** Copy a link to the current translation and verse. */
   onCopyLink: () => void;
+  /** Trigger PWA installation (native prompt or iOS instructions). */
+  onInstall: () => void;
   /** Change how the text looks, keeping the verse at the top. */
   onReading: (change: () => void) => void;
   onClose: () => void;
@@ -109,6 +112,17 @@ export function Menu(props: {
         </Show>
         <Texts texts={props.texts} text={props.text} onText={props.onText} />
         <Recent index={props.index} recent={props.recent} reading={props.reading} onResume={props.onResume} />
+        <Show when={showInstallInMenu()}>
+          <section class="menu-section">
+            <button class="menu-row" onClick={props.onInstall}>
+              <OfflineIcon />
+              <span class="menu-label">
+                Install app
+                <span class="muted">Read offline, full screen</span>
+              </span>
+            </button>
+          </section>
+        </Show>
         <Contents index={props.index} here={props.here} onChapter={props.onChapter} />
         <Version server={s.mode === "server" ? s.serverBuild() : undefined} />
       </aside>

@@ -12,8 +12,9 @@ import { TagsSheet } from "./Tags.tsx";
 import { Menu } from "./Menu.tsx";
 import { SpaceButton, SpacesCard } from "./Groups.tsx";
 import { UpdateNotice } from "./Update.tsx";
+import { dismissInstallBanner, showInstallBanner, triggerInstall } from "./install.ts";
 import { RsvpReader } from "./Rsvp.tsx";
-import { BackIcon, BrushIcon, CloseIcon, EraserIcon, MenuIcon, PencilIcon, PlusIcon, RedoIcon, SpeedReadIcon, TagsIcon, UndoIcon } from "./icons.tsx";
+import { BackIcon, BrushIcon, CloseIcon, EraserIcon, IosShareIcon, MenuIcon, PencilIcon, PlusIcon, RedoIcon, SpeedReadIcon, TagsIcon, UndoIcon } from "./icons.tsx";
 import { ulid } from "./ulid.ts";
 
 /** This tab's reading-history entry (App's `reading`). */
@@ -151,6 +152,7 @@ function Main(props: {
   const [near, setNear] = createSignal<{ tags: string[]; pos: number } | null>(null);
   const [sheetTag, setSheetTag] = createSignal<string | null>(null);
   const [help, setHelp] = createSignal(false);
+  const [iosInstall, setIosInstall] = createSignal(false);
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [spacesOpen, setSpacesOpen] = createSignal(false);
   const [chips, setChips] = createSignal<Chip[]>([]);
@@ -460,9 +462,10 @@ function Main(props: {
       const tag = store.palette()[Number(key) - 1];
       if (tag) chooseTag(tag);
     } else if (key === "escape") {
-      if (near() || help() || menuOpen() || spacesOpen() || sheetTag()) {
+      if (near() || help() || iosInstall() || menuOpen() || spacesOpen() || sheetTag()) {
         setNear(null);
         setHelp(false);
+        setIosInstall(false);
         setMenuOpen(false);
         setSpacesOpen(false);
         setSheetTag(null);
@@ -530,6 +533,13 @@ function Main(props: {
     const url = `${location.origin}${location.pathname}${hashOf(props.text.info, ref)}`;
     const ok = await copyText(url);
     store.notify(ok ? `Copied link to ${ref} (${props.text.info.abbr})` : "Couldn't copy link");
+  };
+  const handleInstall = async () => {
+    setMenuOpen(false);
+    setHelp(false);
+    setSpacesOpen(false);
+    const result = await triggerInstall();
+    if (result === "ios") setIosInstall(true);
   };
 
   return (
@@ -633,6 +643,7 @@ function Main(props: {
           }}
           onRsvp={openRsvp}
           onCopyLink={() => void copyLink()}
+          onInstall={() => void handleInstall()}
           onReading={(change) => {
             // The verse at the top stays there (the menu stays open, to try another size). A second change soon
             // after keeps the same verse: the first one's scroll back to it may not have happened yet.
@@ -649,6 +660,9 @@ function Main(props: {
       </Show>
       <Show when={help()}>
         <Help local={store.mode === "local"} onClose={() => setHelp(false)} />
+      </Show>
+      <Show when={iosInstall()}>
+        <IosInstallCard onClose={() => setIosInstall(false)} />
       </Show>
       <Show when={spacesOpen()}>
         <SpacesCard store={store} onClose={() => setSpacesOpen(false)} />
@@ -778,6 +792,7 @@ function Main(props: {
         <For each={store.notices()}>{(n) => <p class="toast">{n.text}</p>}</For>
         <UndoBubble store={store} text={props.text} />
         <UpdateNotice store={store} />
+        <InstallBanner onInstall={() => void handleInstall()} />
       </div>
       <Show when={note()} keyed>
         {(n) => <NotePopover note={n} text={props.text} onClose={() => setNote(null)} />}
@@ -828,6 +843,41 @@ function SyncDot(props: { store: TagStore }) {
         </button>
       )}
     </Show>
+  );
+}
+
+function InstallBanner(props: { onInstall: () => void }) {
+  return (
+    <Show when={showInstallBanner()}>
+      <p class="toast update install-banner">
+        <span>Install Bibler</span>
+        <span class="install-actions">
+          <button onClick={props.onInstall}>Install</button>
+          <button class="icon bubble-close" onClick={dismissInstallBanner} aria-label="Dismiss install prompt">
+            <CloseIcon />
+          </button>
+        </span>
+      </p>
+    </Show>
+  );
+}
+
+function IosInstallCard(props: { onClose: () => void }) {
+  return (
+    <div class="help ios-install" role="dialog" aria-label="Install Bibler">
+      <button class="icon close" onClick={props.onClose} aria-label="Close">
+        <CloseIcon />
+      </button>
+      <p class="ios-install-title">Install Bibler</p>
+      <ol class="ios-install-steps">
+        <li>
+          Tap the <strong>Share</strong> button <IosShareIcon /> in your browser bar.
+        </li>
+        <li>
+          Tap <strong>Add to Home Screen</strong>.
+        </li>
+      </ol>
+    </div>
   );
 }
 
