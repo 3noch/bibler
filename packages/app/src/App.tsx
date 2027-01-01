@@ -63,6 +63,29 @@ const sessionSet = (k: string, v: string | null) => {
     // blocked: a reload just starts from the newest entry
   }
 };
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fall through to execCommand fallback
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:fixed;top:-9999px;opacity:0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 export function App() {
   const [catalog] = createResource(loadCatalog);
@@ -492,6 +515,22 @@ function Main(props: {
     const start = topVerse() ?? index.verseStart[index.chapterFirstVerse[here()]!]!;
     setRsvpStart(start);
   };
+  const copyLink = async () => {
+    setMenuOpen(false);
+    const ord = topVerse();
+    let ref: string;
+    if (ord === null) {
+      ref = chapterLabel(here());
+    } else {
+      const slot = index.slotOf(ord);
+      ref = index.locateSlot(slot).verse <= 1
+        ? chapterLabel(chapterOf(ord))
+        : formatInterval(index, [index.verseStart[slot]!, index.slotEnd(slot)]);
+    }
+    const url = `${location.origin}${location.pathname}${hashOf(props.text.info, ref)}`;
+    const ok = await copyText(url);
+    store.notify(ok ? `Copied link to ${ref} (${props.text.info.abbr})` : "Couldn't copy link");
+  };
 
   return (
     <RefLinks.Provider value={{ index, href: (iv) => hashOf(props.text.info, formatInterval(index, iv)), go: openRef }}>
@@ -593,6 +632,7 @@ function Main(props: {
             setHelp(true);
           }}
           onRsvp={openRsvp}
+          onCopyLink={() => void copyLink()}
           onReading={(change) => {
             // The verse at the top stays there (the menu stays open, to try another size). A second change soon
             // after keeps the same verse: the first one's scroll back to it may not have happened yet.

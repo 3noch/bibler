@@ -9,7 +9,7 @@ import type { TextInfo } from "./text.ts";
 import { AccountSection } from "./Account.tsx";
 import { Version } from "./Version.tsx";
 import { FONTS, SIZES, awake, font, layout, resetSize, setAwake, setFont, setLayout, size, stepSize } from "./reading.ts";
-import { BackIcon, CheckIcon, CloseIcon, CloudIcon, ForwardIcon, GroupIcon, HelpIcon, NextIcon, OfflineIcon, SpeedReadIcon } from "./icons.tsx";
+import { BackIcon, CheckIcon, CloseIcon, CloudIcon, ForwardIcon, GroupIcon, HelpIcon, LinkIcon, NextIcon, OfflineIcon, SpeedReadIcon } from "./icons.tsx";
 
 export function Menu(props: {
   store: TagStore;
@@ -34,6 +34,8 @@ export function Menu(props: {
   onHelp: () => void;
   /** Open speed-reader (RSVP) mode at the current place. */
   onRsvp: () => void;
+  /** Copy a link to the current translation and verse. */
+  onCopyLink: () => void;
   /** Change how the text looks, keeping the verse at the top. */
   onReading: (change: () => void) => void;
   onClose: () => void;
@@ -56,6 +58,15 @@ export function Menu(props: {
               <ForwardIcon />
             </button>
             <span class="menu-tools-gap" />
+            <button
+              class="icon tip"
+              data-tip="Copy link"
+              onClick={props.onCopyLink}
+              aria-label="Copy link"
+              title="Copy link"
+            >
+              <LinkIcon />
+            </button>
             <button
               class="icon tip"
               data-tip="Speed reader (R)"
