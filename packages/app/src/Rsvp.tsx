@@ -22,6 +22,7 @@ import {
 } from "@bible-tags/scripture";
 import { DIVINE_NAME, ITALIC, JOINED, loadBook, loadPage, WORDS_OF_JESUS, type Text } from "./text.ts";
 import type { Tag, TagStore } from "./store.ts";
+import { segStyle } from "./Verse.tsx";
 import { rsvpPrefs, setRsvpPrefs, showRsvpButton } from "./reading.ts";
 import { pokeAwake } from "./wake.ts";
 import { CloseIcon, Next2Icon, NextIcon, PauseIcon, PlayIcon, Prev2Icon, PrevIcon, SkipBackIcon, SkipForwardIcon, SlidersIcon } from "./icons.tsx";
@@ -177,6 +178,28 @@ export function RsvpReader(props: {
       .filter((t): t is Tag => !!t)
       .sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name));
   });
+
+  /** Visible tags covering each unit in the current verse (for highlights while paused). */
+  const unitTags = (u: RsvpUnit): Tag[] => {
+    const list = verseTaggings();
+    if (!list.length) return [];
+    const tagById = props.store.tagById();
+    const seen = new Set<string>();
+    const out: Tag[] = [];
+    for (const t of list) {
+      if (t.start < u.endOrd && u.startOrd < t.end && !seen.has(t.tag)) {
+        seen.add(t.tag);
+        const tag = tagById.get(t.tag);
+        if (tag) out.push(tag);
+      }
+    }
+    return out.sort((a, b) => (a.id < b.id ? -1 : 1));
+  };
+  const sharedTags = (a: Tag[], b: Tag[]): Tag[] => {
+    if (!a.length || !b.length) return [];
+    const ids = new Set(b.map((t) => t.id));
+    return a.filter((t) => ids.has(t.id));
+  };
 
   /** All units in the current verse, for the dimmed context peek while paused. */
   const verseUnits = createMemo(() => {
@@ -370,6 +393,47 @@ export function RsvpReader(props: {
 
   const isOrpMode = () => rsvpPrefs().chunk === 1 && rsvpPrefs().orp && currentFrame().length === 1;
 
+  /** Scale the focal word's font down when a long word/frame wouldn't otherwise fit (never truncate with `...`). */
+  let focalEl: HTMLDivElement | undefined;
+  const [fitTrigger, setFitTrigger] = createSignal(0);
+  const fitFocal = () => {
+    const el = focalEl;
+    if (!el) return;
+    el.style.setProperty("--rsvp-fit", "1");
+    let ratio = 1;
+    const grid = el.querySelector<HTMLElement>(".rsvp-orp-grid");
+    if (grid) {
+      const before = grid.querySelector<HTMLElement>(".rsvp-orp-before");
+      const after = grid.querySelector<HTMLElement>(".rsvp-orp-after");
+      if (before && before.scrollWidth > before.clientWidth && before.clientWidth > 0) {
+        ratio = Math.min(ratio, (before.clientWidth / before.scrollWidth) * 0.96);
+      }
+      if (after && after.scrollWidth > after.clientWidth && after.clientWidth > 0) {
+        ratio = Math.min(ratio, (after.clientWidth / after.scrollWidth) * 0.96);
+      }
+    } else {
+      const words = el.querySelector<HTMLElement>(".rsvp-words");
+      if (words && words.scrollWidth > words.clientWidth && words.clientWidth > 0) {
+        ratio = Math.min(ratio, (words.clientWidth / words.scrollWidth) * 0.96);
+      }
+    }
+    if (ratio < 1) el.style.setProperty("--rsvp-fit", String(Math.max(0.45, ratio)));
+  };
+  createEffect(() => {
+    currentFrame();
+    isOrpMode();
+    loading();
+    error();
+    fitTrigger();
+    fitFocal();
+  });
+  onMount(() => {
+    if (!focalEl || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setFitTrigger((n) => n + 1));
+    ro.observe(focalEl);
+    onCleanup(() => ro.disconnect());
+  });
+
   const wordClasses = (flags: number) => ({
     it: (flags & ITALIC) !== 0,
     dn: (flags & DIVINE_NAME) !== 0,
@@ -492,12 +556,19 @@ export function RsvpReader(props: {
                 {(u, idx) => {
                   const absIdx = () => verseUnits().start + idx();
                   const active = () => absIdx() >= cursor() && absIdx() < cursor() + currentCount();
+                  const tags = createMemo(() => unitTags(u));
+                  const spaceTags = createMemo(() => {
+                    if (u.joinedAfter) return [];
+                    const next = verseUnits().items[idx() + 1];
+                    return next ? sharedTags(tags(), unitTags(next)) : [];
+                  });
                   return (
                     <>
                       <button
                         type="button"
                         class="rsvp-ctx-word"
-                        classList={{ ...wordClasses(u.flags), active: active() }}
+                        classList={{ ...wordClasses(u.flags), active: active(), tagged: tags().length > 0 }}
+                        style={segStyle(tags())}
                         onClick={(e) => {
                           e.stopPropagation();
                           setAtEnd(false);
@@ -506,7 +577,11 @@ export function RsvpReader(props: {
                       >
                         {u.text}
                       </button>
-                      {u.joinedAfter ? "" : " "}
+                      <Show when={!u.joinedAfter}>
+                        <Show when={spaceTags().length > 0} fallback=" ">
+                          <span class="seg" style={segStyle(spaceTags())}>{" "}</span>
+                        </Show>
+                      </Show>
                     </>
                   );
                 }}
@@ -515,7 +590,7 @@ export function RsvpReader(props: {
           </Show>
         </div>
 
-        <div class="rsvp-focal" classList={{ orp: isOrpMode() }}>
+        <div class="rsvp-focal" ref={focalEl} classList={{ orp: isOrpMode() }}>
           <div class="rsvp-guide rsvp-guide-top" aria-hidden="true" />
           <Show when={!loading()} fallback={<div class="rsvp-status muted">Loading…</div>}>
             <Show when={!error()} fallback={<div class="rsvp-status muted">{error()}</div>}>
@@ -605,7 +680,7 @@ export function RsvpReader(props: {
               </button>
               <button class="rsvp-step" onClick={() => stepSentence(-1)} title="Previous sentence (Shift+←)">
                 <Prev2Icon />
-                <span>Sent</span>
+                <span>Sentence</span>
               </button>
               <button class="rsvp-step" onClick={() => stepWord(-1)} title="Previous word (←)">
                 <PrevIcon />
@@ -635,7 +710,7 @@ export function RsvpReader(props: {
               </button>
               <button class="rsvp-step" onClick={() => stepSentence(1)} title="Next sentence (Shift+→)">
                 <Next2Icon />
-                <span>Sent</span>
+                <span>Sentence</span>
               </button>
               <button class="rsvp-step" onClick={() => stepVerse(1)} title="Next verse (])">
                 <SkipForwardIcon />
