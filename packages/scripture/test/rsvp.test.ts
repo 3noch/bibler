@@ -70,6 +70,23 @@ test("buildRsvpUnits glues hyphenated words without leaking JOINED, and keeps em
   assert.equal(rsvpUnitAtPos(units, 3), 2);
 });
 
+test("buildRsvpUnits moves a leading em/en-dash onto the end of the previous unit", () => {
+  const words = ["person", "—and", "children", "– just", "as"];
+  const flags = new Uint8Array(words.length);
+  const units = buildRsvpUnits({ firstPos: 0, words, flags }, index, 0, words.length);
+
+  assert.equal(units.length, 5);
+  assert.equal(units[0]!.text, "person—");
+  assert.equal(units[0]!.clauseEnd, true);
+  assert.equal(units[0]!.joinedAfter, true);
+  assert.equal(units[1]!.text, "and");
+
+  assert.equal(units[2]!.text, "children–");
+  assert.equal(units[2]!.clauseEnd, true);
+  assert.equal(units[2]!.joinedAfter, false);
+  assert.equal(units[3]!.text, "just");
+});
+
 const mkUnit = (text: string, slot: number, ch: number, i: number): RsvpUnit => ({
   text,
   firstPos: i,
@@ -143,17 +160,23 @@ test("rsvpStepVerse steps verse by verse and signals book boundaries", () => {
   assert.equal(rsvpStepVerse(units, 2, 1), "next-book");
 });
 
-test("rsvpFrameDelay weights punctuation, chapter breaks, long words, and resume ramp-in", () => {
+test("rsvpFrameDelay weights punctuation, chapter breaks, long/hyphenated words, and resume ramp-in", () => {
   const units = [
     mkUnit("word", 1, 0, 0),
     mkUnit("pause,", 1, 0, 1),
     mkUnit("stop.", 1, 0, 2),
     mkUnit("Next", 2, 1, 3),
+    mkUnit("Syrophoenician", 2, 1, 4),
+    mkUnit("Beth-el", 2, 1, 5),
+    mkUnit("Maher-shalal-hash-baz", 2, 1, 6),
   ];
   // Steady state (ramp >= 3) at 300 wpm = 200 ms base.
   assert.equal(rsvpFrameDelay(units, 0, 1, 300, false, 3), 200);
   assert.equal(rsvpFrameDelay(units, 0, 1, 300, true, 3), 200);
   assert.ok(rsvpFrameDelay(units, 1, 1, 300, true, 3) > 250, "comma pauses longer");
   assert.ok(rsvpFrameDelay(units, 2, 1, 300, true, 3) > 400, "chapter break pauses longer");
+  assert.ok(rsvpFrameDelay(units, 4, 1, 300, true, 3) >= 320, "long name like Syrophoenician gets substantial extra time");
+  assert.ok(rsvpFrameDelay(units, 5, 1, 300, true, 3) > 220, "hyphenated word gets extra time");
+  assert.ok(rsvpFrameDelay(units, 6, 1, 300, true, 3) > rsvpFrameDelay(units, 4, 1, 300, true, 3), "very long hyphenated name gets even more time");
   assert.ok(rsvpFrameDelay(units, 0, 1, 300, false, 0) > 200, "ramp-in starts slower on resume");
 });

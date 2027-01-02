@@ -35,7 +35,9 @@ export interface RsvpUnit {
 
 const SENTENCE_END = /[.!?]["'”’)\]]*$/;
 const CLAUSE_END = /[,;:—–]["'”’)\]]*$/;
+const LEADING_DASH = /^([—–])(\s*)(.+)$/;
 const HYPHEN_END = /[-\u2010\u2011]$/;
+const HYPHEN_ALL = /[-\u2010\u2011]/g;
 const DEFAULT_JOINED_BIT = 8;
 
 /** Split a single word around its Optimal Recognition Point (ORP) letter, indexing only letters/digits so the
@@ -93,6 +95,17 @@ export function buildRsvpUnits(
     const lastPos = p;
     const lastOrd = index.ordAt(lastPos);
     const joinedAfter = ((src.flags[lastPos - src.firstPos] ?? 0) & joinedBit) !== 0;
+    // Move a leading em/en-dash (`—and`, `– just`) onto the end of the previous unit so RSVP never displays a
+    // word starting with a dash and still pauses before the clause that follows.
+    const leadingDash = units.length > 0 ? LEADING_DASH.exec(text) : null;
+    if (leadingDash && units[units.length - 1]!.ch === ch) {
+      const prev = units[units.length - 1]!;
+      const [, dash, space, rest] = leadingDash;
+      if (!/[—–]$/.test(prev.text)) prev.text += dash!;
+      prev.clauseEnd = true;
+      if (!space) prev.joinedAfter = true;
+      text = rest!;
+    }
     units.push({
       text,
       firstPos: startPos,
@@ -140,10 +153,17 @@ export function rsvpFrameDelay(
     else if (last.sentenceEnd) mult = Math.max(mult, 2.1);
     else if (last.clauseEnd) mult = Math.max(mult, 1.45);
     else if (next && next.slot !== last.slot) mult = Math.max(mult, 1.15);
-    let maxLen = 0;
-    for (let k = i; k < i + count; k++) maxLen = Math.max(maxLen, coreLen(units[k]!.text));
-    if (maxLen >= 10) mult *= 1.25;
-    else if (maxLen >= 8) mult *= 1.12;
+    let lenMult = 1;
+    for (let k = i; k < i + count; k++) {
+      const t = units[k]!.text;
+      const len = coreLen(t);
+      const hyphens = (t.match(HYPHEN_ALL) ?? []).length;
+      let m = 1;
+      if (len >= 8) m += (len - 7) * 0.11;
+      if (hyphens > 0) m += 0.2 + (hyphens - 1) * 0.15;
+      lenMult = Math.max(lenMult, Math.min(m, 2.5));
+    }
+    mult *= lenMult;
   }
   const rampMult = ramp === 0 ? 1.45 : ramp === 1 ? 1.2 : ramp === 2 ? 1.08 : 1;
   return Math.round(base * mult * rampMult);
