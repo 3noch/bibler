@@ -513,6 +513,7 @@ function Main(props: {
     setNote(null);
     setMenuOpen(false);
     setHelp(false);
+    setIosInstall(false);
     setSpacesOpen(false);
     stopPainting();
     const start = topVerse() ?? index.verseStart[index.chapterFirstVerse[here()]!]!;
@@ -595,6 +596,7 @@ function Main(props: {
             open={spacesOpen()}
             onToggle={() => {
               setHelp(false);
+              setIosInstall(false);
               setSpacesOpen((o) => !o);
             }}
           />
@@ -624,6 +626,7 @@ function Main(props: {
           onSpaces={() => {
             setMenuOpen(false);
             setHelp(false);
+            setIosInstall(false);
             setSpacesOpen(true);
           }}
           back={trail().i > 0 ? { to: placeOf(trail().ids[trail().i - 1]) } : null}
@@ -639,6 +642,7 @@ function Main(props: {
           onHelp={() => {
             setMenuOpen(false);
             setSpacesOpen(false);
+            setIosInstall(false);
             setHelp(true);
           }}
           onRsvp={openRsvp}

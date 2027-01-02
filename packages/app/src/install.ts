@@ -73,11 +73,15 @@ export async function triggerInstall(): Promise<"accepted" | "dismissed" | "ios"
   const ev = deferred();
   if (ev) {
     setDeferred(null);
-    await ev.prompt();
-    const { outcome } = await ev.userChoice;
-    if (outcome === "accepted") setInstalled(true);
-    else dismissInstallBanner();
-    return outcome;
+    try {
+      await ev.prompt();
+      const { outcome } = await ev.userChoice;
+      if (outcome === "accepted") setInstalled(true);
+      else dismissInstallBanner();
+      return outcome;
+    } catch {
+      return "unavailable";
+    }
   }
   if (isIos() && !installed()) {
     dismissInstallBanner();
