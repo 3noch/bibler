@@ -213,6 +213,24 @@ export function RsvpReader(props: {
     return { start, items: list.slice(start, end) };
   });
 
+  /** Current verse's units grouped into contiguous tag runs (matching `Verse.tsx`) so highlights and overlap
+   *  stripes flow seamlessly across words and spaces at one uniform height. Skipped while playing. */
+  const verseSegments = createMemo(() => {
+    if (playing()) return [];
+    const { start, items } = verseUnits();
+    const out: { tags: Tag[]; items: { u: RsvpUnit; absIdx: number }[] }[] = [];
+    let key = "";
+    for (let i = 0; i < items.length; i++) {
+      const u = items[i]!;
+      const tags = unitTags(u);
+      const k = tags.map((t) => t.id).join(",");
+      if (out.length && k === key) out[out.length - 1]!.items.push({ u, absIdx: start + i });
+      else out.push({ tags, items: [{ u, absIdx: start + i }] });
+      key = k;
+    }
+    return out;
+  });
+
   /** Playback timer loop. */
   let timer = 0;
   const clearTimer = () => {
@@ -552,34 +570,41 @@ export function RsvpReader(props: {
           <Show when={!playing() && !loading() && !error() && verseUnits().items.length > 0}>
             <div class="rsvp-context" aria-label="Current verse context">
               <span class="rsvp-ctx-vnum">{index.locateSlot(currentSlot()).verse || ""}</span>
-              <For each={verseUnits().items}>
-                {(u, idx) => {
-                  const absIdx = () => verseUnits().start + idx();
-                  const active = () => absIdx() >= cursor() && absIdx() < cursor() + currentCount();
-                  const tags = createMemo(() => unitTags(u));
-                  const spaceTags = createMemo(() => {
-                    if (u.joinedAfter) return [];
-                    const next = verseUnits().items[idx() + 1];
-                    return next ? sharedTags(tags(), unitTags(next)) : [];
-                  });
+              <For each={verseSegments()}>
+                {(seg, segIdx) => {
+                  const lastItem = () => seg.items[seg.items.length - 1]!;
+                  const nextSeg = () => verseSegments()[segIdx() + 1];
+                  const bridgeTags = () => (nextSeg() ? sharedTags(seg.tags, nextSeg()!.tags) : []);
                   return (
                     <>
-                      <button
-                        type="button"
-                        class="rsvp-ctx-word"
-                        classList={{ ...wordClasses(u.flags), active: active(), tagged: tags().length > 0 }}
-                        style={segStyle(tags())}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setAtEnd(false);
-                          setCursor(absIdx());
-                        }}
-                      >
-                        {u.text}
-                      </button>
-                      <Show when={!u.joinedAfter}>
-                        <Show when={spaceTags().length > 0} fallback=" ">
-                          <span class="seg" style={segStyle(spaceTags())}>{" "}</span>
+                      <span class="seg" style={segStyle(seg.tags)}>
+                        <For each={seg.items}>
+                          {({ u, absIdx }, j) => (
+                            <>
+                              {j() > 0 && !seg.items[j() - 1]!.u.joinedAfter ? " " : ""}
+                              <button
+                                type="button"
+                                class="rsvp-ctx-word"
+                                classList={{
+                                  ...wordClasses(u.flags),
+                                  active: absIdx >= cursor() && absIdx < cursor() + currentCount(),
+                                  tagged: seg.tags.length > 0,
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setAtEnd(false);
+                                  setCursor(absIdx);
+                                }}
+                              >
+                                {u.text}
+                              </button>
+                            </>
+                          )}
+                        </For>
+                      </span>
+                      <Show when={nextSeg() && !lastItem().u.joinedAfter}>
+                        <Show when={bridgeTags().length > 0} fallback=" ">
+                          <span class="seg" style={segStyle(bridgeTags())}>{" "}</span>
                         </Show>
                       </Show>
                     </>
